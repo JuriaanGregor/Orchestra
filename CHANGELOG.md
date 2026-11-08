@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+Groundwork for the Studio plugin's live mixing: edit a preset while the game runs, then store it.
+
+### Added
+
+- **Edit sessions**: `Presets:Edit(target)` returns an `EditSession` (`SetVolume`, `SetTransition`, `SetInsertProp`, `AddInsert`, `RemoveInsert`, `Store`, `StoreAs`, `Recall`, `End`, `GetDefinition`). Edits play right away; `Store` keeps only what differs from the presets the target extends. `Presets:GetEditSession`.
+- **Device presets**: a definition's `Device` field (`Mobile`, `Desktop`, `Console`) lets a device type have several presets. Pick the active one with `Presets:SetDevicePreset`, or with a `Devices` module in a presets folder. `GetDevicePreset`, `GetDevicePresets`.
+- **Transitions per bus and globally**: `Transition` on a bus or on Main in a preset, and `Orchestra:Start({ Transition = ... })` as the default. The most specific wins: bus, then layer, then global. A snapshot's push and pop use its own transitions per bus.
+- **Value sources**: the resolved mix records which preset set each volume and transition field (`Sources`), and which preset added each insert (`AddedBy`).
+- `Presets:GetSource` and `GetDevicesSource` (the ModuleScripts `RegisterFolder` read), and `Presets:GetDefinition`.
+- **Studio bridge**: in Studio, `Orchestra:Start` adds `OrchestraBridge` and `OrchestraBridgeChanged` to `SoundService.Mixes`, so the plugin can drive the live mix.
+
+### Changed
+
+- `Main` and `Devices` are reserved and can't be preset names.
+- `Presets:GetResolved` returns more fields per bus (`Transition`, `BusTransition`, `Sources`) and on the mix (`LayerTransition`, `LayerTransitionSources`). Its `Transition` now includes the global default.
+
 ## 0.1.0
 
 Presets: one mix definition per platform, with insert effects on every bus and on the Main layer.

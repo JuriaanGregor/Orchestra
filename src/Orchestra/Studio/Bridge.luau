@@ -1,0 +1,344 @@
+--!strict
+--[[
+	The Studio bridge: how the Orchestra plugin reaches the running engine during a playtest.
+
+	A plugin runs in its own script context, so requiring Orchestra there gives it a separate copy with its own state.
+	Instead, in Studio, Orchestra:Start creates two instances in SoundService.Mixes:
+
+	- `OrchestraBridge` (BindableFunction): `Invoke(command, ...)` returns `{ Ok = true, Result = ... }` or
+	  `{ Ok = false, Error = message }`
+	- `OrchestraBridgeChanged` (BindableEvent): fires when the mix changes, with no arguments; call `GetState`
+
+	Bindables copy tables and can't carry Orchestra's Enums items (they're cyclic tables), so everything crossing the
+	bridge is plain data: effects and transforms go by name (`"Equalizer"`, `"Limiter"`). Roblox EnumItems,
+	numbers, strings and booleans pass as they are.
+
+	Commands:
+	- GetState()
+	- SetPlatform(platform), SetOutputProfile(name?), SetDevicePreset(device, name?)
+	- Push(name, priority?), Pop(name): Pop only pops what the bridge pushed
+	- GetDefinition(name)
+	- BeginEdit(target), EndEdit()
+	- SetVolume(chain, volume), SetTransition(chain?, field, value), SetInsertProp(chain, id, prop, value),
+	  AddInsert(chain, id, effectName, after?), RemoveInsert(chain, id)
+	- Store(), StoreAs(name, options?), Recall()
+]]
+
+local SoundService = game:GetService("SoundService")
+
+local Dependencies = require("../Dependencies")
+local Trove = Dependencies.Trove
+
+local Enums = require("../Enums")
+
+local BRIDGE_NAME = "OrchestraBridge"
+local CHANGED_NAME = "OrchestraBridgeChanged"
+local DEVICES = { "Mobile", "Desktop", "Console" }
+
+---------------------------------------------------------------------
+-- Plain data
+
+local function effectName(effect: any): string
+	return effect.Name
+end
+
+local function effectFromName(name: any): any
+	if typeof(name) ~= "string" then
+		error(string.format("Expected an effect or transform name, got a %s", typeof(name)), 0)
+	end
+
+	for _, list in { Enums.Effect, Enums.Transform } do
+		for _, item in list:GetEnumItems() do
+			if item.Name == name then
+				return item
+			end
+		end
+	end
+
+	error(string.format("Unknown effect or transform '%s'", name), 0)
+end
+
+local function plainGain(gain: any): any
+	if not gain then
+		return nil
+	end
+
+	local copy = table.clone(gain)
+	if gain.Transition then
+		copy.Transition = table.clone(gain.Transition)
+	end
+
+	if gain.Inserts then
+		local inserts = {}
+		for _, entry in gain.Inserts do
+			local entryCopy = table.clone(entry)
+			if entry.Effect then
+				entryCopy.Effect = effectName(entry.Effect)
+			end
+			if entry.Props then
+				entryCopy.Props = table.clone(entry.Props)
+			end
+			table.insert(inserts, entryCopy)
+		end
+		copy.Inserts = inserts
+	end
+
+	return copy
+end
+
+-- A preset definition with effects by name
+local function plainDefinition(definition: any): any
+	if not definition then
+		return nil
+	end
+
+	local copy = table.clone(definition)
+	if definition.Transition then
+		copy.Transition = table.clone(definition.Transition)
+	end
+	copy.Main = plainGain(definition.Main)
+
+	if definition.Buses then
+		local buses = {}
+		for bus, gain in definition.Buses do
+			buses[bus] = plainGain(gain)
+		end
+		copy.Buses = buses
+	end
+
+	return copy
+end
+
+-- A resolved mix (from Presets:GetResolved, already a copy) with effects by name
+local function plainResolved(resolved: any): any
+	if not resolved then
+		return nil
+	end
+
+	local function gain(resolvedGain: any)
+		for _, insert in resolvedGain.Inserts do
+			insert.Effect = effectName(insert.Effect)
+		end
+		return resolvedGain
+	end
+
+	for _, resolvedGain in resolved.Buses do
+		gain(resolvedGain)
+	end
+	gain(resolved.Main)
+
+	return resolved
+end
+
+-- Transition values may come over as names: "Quad" for EasingStyle, "InOut" for EasingDirection
+local function transitionValue(field: string, value: any): any
+	if typeof(value) ~= "string" then
+		return value
+	end
+
+	local enum: any = if field == "EasingStyle"
+		then Enum.EasingStyle
+		elseif field == "EasingDirection" then Enum.EasingDirection
+		else nil
+
+	if not enum then
+		return value
+	end
+
+	for _, item: EnumItem in enum:GetEnumItems() do
+		if item.Name == value then
+			return item
+		end
+	end
+
+	error(string.format("Unknown %s '%s'", field, value), 0)
+end
+
+---------------------------------------------------------------------
+local Bridge = {}
+Bridge.__index = Bridge
+
+function Bridge.new(engine: any)
+	local self = setmetatable({}, Bridge)
+	self._trove = Trove.new()
+	self._engine = engine
+	-- Snapshot handles the bridge pushed, by name
+	self._handles = {} :: { [string]: { any } }
+
+	local parent = SoundService:FindFirstChild("Mixes") or error("Bridge.new - SoundService is missing Mixes")
+
+	local changed = self._trove:Add(Instance.new("BindableEvent"))
+	changed.Name = CHANGED_NAME
+	changed.Parent = parent
+
+	local bridge = self._trove:Add(Instance.new("BindableFunction"))
+	bridge.Name = BRIDGE_NAME
+	bridge.OnInvoke = function(command: any, ...: any)
+		return self:_invoke(command, ...)
+	end
+	bridge.Parent = parent
+
+	self._trove:Connect(engine.Presets.Changed, function()
+		changed:Fire()
+	end)
+
+	return self
+end
+
+function Bridge:_invoke(command: any, ...: any)
+	local handler = if typeof(command) == "string" then (Bridge :: any)["_" .. command] else nil
+	if typeof(handler) ~= "function" or command == "invoke" then
+		return { Ok = false, Error = string.format("Unknown bridge command '%s'", tostring(command)) }
+	end
+
+	local ok, result = pcall(handler, self, ...)
+	if not ok then
+		-- Errors raised for the caller point at the bridge's line; the plugin only needs the message
+		local message = string.gsub(tostring(result), "^[%w%._]+:%d+: ", "")
+		return { Ok = false, Error = message }
+	end
+
+	return { Ok = true, Result = result }
+end
+
+function Bridge:_session(): any
+	local session = self._engine.Presets:GetEditSession()
+	if not session then
+		error("No edit session; call BeginEdit first", 0)
+	end
+	return session
+end
+
+function Bridge:_GetState()
+	local engine = self._engine
+	local presets = engine.Presets
+
+	local devices = {}
+	for _, device in DEVICES do
+		devices[device] = {
+			Active = presets:GetDevicePreset(device),
+			Presets = presets:GetDevicePresets(device),
+		}
+	end
+
+	local list = {}
+	for name in presets._registry do
+		local source = presets:GetSource(name)
+		table.insert(list, {
+			Name = name,
+			Source = if source then source:GetFullName() else nil,
+			Definition = plainDefinition(presets:GetDefinition(name)),
+		})
+	end
+	table.sort(list, function(a, b)
+		return a.Name < b.Name
+	end)
+
+	local devicesSource = presets:GetDevicesSource()
+	local session = presets:GetEditSession()
+
+	return {
+		Version = engine.VERSION,
+		Platform = presets.Platform,
+		OutputProfile = presets.OutputProfile,
+		Layers = presets:GetLayers(),
+		Snapshots = presets:GetSnapshots(),
+		Buses = engine:GetBusNames(),
+		Devices = devices,
+		DevicesSource = if devicesSource then devicesSource:GetFullName() else nil,
+		Presets = list,
+		Mix = plainResolved(presets:GetResolved()),
+		Session = if session then { Target = session.Target, Dirty = session.Dirty } else nil,
+	}
+end
+
+function Bridge:_SetPlatform(platform: any)
+	self._engine.Presets:SetPlatform(platform)
+end
+
+function Bridge:_SetOutputProfile(name: any)
+	self._engine.Presets:SetOutputProfile(name)
+end
+
+function Bridge:_SetDevicePreset(device: any, name: any)
+	self._engine.Presets:SetDevicePreset(device, name)
+end
+
+function Bridge:_Push(name: any, priority: any)
+	local handle = self._engine.Presets:Push(name, { Priority = priority })
+	local handles = self._handles[name] or {}
+	self._handles[name] = handles
+	table.insert(handles, handle)
+end
+
+function Bridge:_Pop(name: any)
+	local handles = self._handles[name]
+	if not handles then
+		error(string.format("The bridge didn't push '%s'", tostring(name)), 0)
+	end
+
+	self._handles[name] = nil
+	for _, handle in handles do
+		handle:Pop()
+	end
+end
+
+function Bridge:_GetDefinition(name: any)
+	return plainDefinition(self._engine.Presets:GetDefinition(name))
+end
+
+-- Opens a session on `target`, ending (and recalling) one that's open
+function Bridge:_BeginEdit(target: any)
+	local presets = self._engine.Presets
+	local current = presets:GetEditSession()
+	if current then
+		current:End()
+	end
+
+	presets:Edit(target)
+end
+
+function Bridge:_EndEdit()
+	local session = self._engine.Presets:GetEditSession()
+	if session then
+		session:End()
+	end
+end
+
+function Bridge:_SetVolume(chain: any, volume: any)
+	self:_session():SetVolume(chain, volume)
+end
+
+function Bridge:_SetTransition(chain: any, field: any, value: any)
+	self:_session():SetTransition(chain, field, transitionValue(field, value))
+end
+
+function Bridge:_SetInsertProp(chain: any, id: any, prop: any, value: any)
+	self:_session():SetInsertProp(chain, id, prop, value)
+end
+
+function Bridge:_AddInsert(chain: any, id: any, effect: any, after: any)
+	self:_session():AddInsert(chain, id, effectFromName(effect), after)
+end
+
+function Bridge:_RemoveInsert(chain: any, id: any)
+	self:_session():RemoveInsert(chain, id)
+end
+
+function Bridge:_Store()
+	return plainDefinition(self:_session():Store())
+end
+
+function Bridge:_StoreAs(name: any, options: any)
+	return plainDefinition(self:_session():StoreAs(name, options))
+end
+
+function Bridge:_Recall()
+	self:_session():Recall()
+end
+
+function Bridge:Destroy()
+	self._trove:Destroy()
+end
+
+return Bridge

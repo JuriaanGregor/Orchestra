@@ -21,13 +21,17 @@ describe("resolve", function()
 	it("defaults every bus and Main to volume 1 with no layers", function()
 		local resolved = resolve({}, {}, BUSES)
 
+		local default = {
+			Volume = 1,
+			Inserts = {},
+			Transition = { Time = 0.5 },
+			Sources = { Transition = { Time = { Level = "Default" } } },
+			BusTransition = {},
+		}
+
 		expect(resolved.Layers).toEqual({})
-		expect(resolved.Buses).toEqual({
-			SFX = { Volume = 1, Inserts = {} },
-			Music = { Volume = 1, Inserts = {} },
-			Dialogue = { Volume = 1, Inserts = {} },
-		})
-		expect(resolved.Main).toEqual({ Volume = 1, Inserts = {} })
+		expect(resolved.Buses).toEqual({ SFX = default, Music = default, Dialogue = default })
+		expect(resolved.Main).toEqual(default)
 		expect(resolved.Transition.Time).toBe(0.5)
 	end)
 
@@ -287,5 +291,90 @@ describe("resolve inserts", function()
 		expect(function()
 			resolve(presets, { "Base", "Mixed" }, BUSES)
 		end).toThrow("insert 'Glue' has Remove and other fields")
+	end)
+
+	describe("transitions", function()
+		it("uses the global default, then 0.5 seconds", function()
+			local withGlobal = resolve(
+				{},
+				{},
+				BUSES,
+				{ Transition = { Time = 2, EasingStyle = Enum.EasingStyle.Quad } }
+			)
+
+			expect(withGlobal.Buses.Music.Transition).toEqual({ Time = 2, EasingStyle = Enum.EasingStyle.Quad })
+			expect(withGlobal.Main.Sources.Transition.Time).toEqual({ Level = "Global" })
+			expect(resolve({}, {}, BUSES).Buses.Music.Transition).toEqual({ Time = 0.5 })
+		end)
+
+		it("lets a layer's Transition beat the global default, field by field", function()
+			local presets = registry({ { Name = "Base", Transition = { Time = 1 } } })
+
+			local resolved = resolve(presets, { "Base" }, BUSES, {
+				Transition = { Time = 3, EasingStyle = Enum.EasingStyle.Sine },
+			})
+
+			expect(resolved.Buses.SFX.Transition).toEqual({ Time = 1, EasingStyle = Enum.EasingStyle.Sine })
+			expect(resolved.Buses.SFX.Sources.Transition.Time).toEqual({ Level = "Layer", Preset = "Base" })
+			expect(resolved.Transition.Time).toBe(1)
+		end)
+
+		it("lets a bus's own Transition beat any layer's, even a later one", function()
+			local presets = registry({
+				{ Name = "Base", Buses = { Music = { Transition = { Time = 2 } } } },
+				{ Name = "Mobile", Extends = "Base", Transition = { Time = 0.3 } },
+			})
+
+			local resolved = resolve(presets, { "Mobile" }, BUSES)
+
+			expect(resolved.Buses.Music.Transition.Time).toBe(2)
+			expect(resolved.Buses.Music.Sources.Transition.Time).toEqual({ Level = "Bus", Preset = "Base" })
+			expect(resolved.Buses.SFX.Transition.Time).toBe(0.3)
+			expect(resolved.Main.Transition.Time).toBe(0.3)
+		end)
+
+		it("merges bus transitions field by field, the later layer winning", function()
+			local presets = registry({
+				{ Name = "Base", Main = { Transition = { Time = 2, EasingStyle = Enum.EasingStyle.Quad } } },
+				{ Name = "Quick", Main = { Transition = { Time = 0.1 } } },
+			})
+
+			local resolved = resolve(presets, { "Base", "Quick" }, BUSES)
+
+			expect(resolved.Main.Transition).toEqual({ Time = 0.1, EasingStyle = Enum.EasingStyle.Quad })
+			expect(resolved.Main.BusTransition).toEqual({ Time = 0.1, EasingStyle = Enum.EasingStyle.Quad })
+			expect(resolved.LayerTransition).toEqual({})
+		end)
+	end)
+
+	describe("sources", function()
+		it("records the preset that set a volume, and nil for a default", function()
+			local presets = registry({
+				{ Name = "Base", Buses = { Music = { Volume = 0.8 } } },
+				{ Name = "Mobile", Extends = "Base", Main = { Volume = 0.9 } },
+			})
+
+			local resolved = resolve(presets, { "Mobile" }, BUSES)
+
+			expect(resolved.Buses.Music.Sources.Volume).toBe("Base")
+			expect(resolved.Main.Sources.Volume).toBe("Mobile")
+			expect(resolved.Buses.SFX.Sources.Volume).toBe(nil)
+		end)
+
+		it("records the preset that added each insert", function()
+			local mobileInserts: { resolve.InsertEntry } = {
+				{ Id = "Glue", Props = { Ratio = 4 } },
+				{ Id = "Presence", Effect = EQ },
+			}
+			local presets = registry({
+				{ Name = "Base", Main = { Inserts = { { Id = "Glue", Effect = COMPRESSOR } } } },
+				{ Name = "Mobile", Extends = "Base", Main = { Inserts = mobileInserts } },
+			})
+
+			local inserts = resolve(presets, { "Mobile" }, BUSES).Main.Inserts
+
+			expect(inserts[1].AddedBy).toBe("Base")
+			expect(inserts[2].AddedBy).toBe("Mobile")
+		end)
 	end)
 end)

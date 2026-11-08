@@ -17,6 +17,9 @@ local Config = require("@self/Config")
 -- Import > Presets
 local Presets = require("@self/Presets")
 
+-- Import > Studio
+local Bridge = require("@self/Studio/Bridge")
+
 -- Reserved: the Main layer's InsertChain is named `Inserts:Main`
 local MAIN_NAME = "Main"
 
@@ -24,6 +27,7 @@ type StartOptions = {
 	Buses: { string }?,
 	Platform: Presets.Platform?,
 	Presets: { [string]: string }?,
+	Transition: Presets.Transition?,
 }
 
 local tStartOptions = t.optional(t.strictInterface({
@@ -33,6 +37,11 @@ local tStartOptions = t.optional(t.strictInterface({
 		Mobile = t.optional(t.string),
 		Desktop = t.optional(t.string),
 		Console = t.optional(t.string),
+	})),
+	Transition = t.optional(t.strictInterface({
+		Time = t.optional(t.numberMin(0)),
+		EasingStyle = t.optional(t.enum(Enum.EasingStyle)),
+		EasingDirection = t.optional(t.enum(Enum.EasingDirection)),
 	})),
 }))
 
@@ -291,10 +300,11 @@ end
 		Buses = { "SFX", "Music", "UI", "Footsteps" }, -- default: Config.MIX_BUSES
 		Platform = nil, -- nil = detect; or "Mobile" | "Desktop" | "Console" to force one
 		Presets = { Console = "Living room" }, -- platform -> preset name, for presets not named after the platform
+		Transition = { Time = 0.5 }, -- the default transition, for buses and presets that don't set one
 	})
 	```
 
-	@param options { Buses: { string }?, Platform: ("Mobile" | "Desktop" | "Console")?, Presets: { Mobile: string?, Desktop: string?, Console: string? }? }?
+	@param options { Buses: { string }?, Platform: ("Mobile" | "Desktop" | "Console")?, Presets: { Mobile: string?, Desktop: string?, Console: string? }?, Transition: { Time: number?, EasingStyle: Enum.EasingStyle?, EasingDirection: Enum.EasingDirection? }? }?
 	@client
 ]=]
 function Orchestra:Start(options: StartOptions?)
@@ -371,7 +381,12 @@ function Orchestra:Start(options: StartOptions?)
 	end
 
 	-- Pick the platform and apply its preset, without tweening
-	self.Presets:_start(options and options.Platform, options and options.Presets)
+	self.Presets:_start(options and options.Platform, options and options.Presets, options and options.Transition)
+
+	-- In Studio, the Orchestra plugin reaches the live mix through the bridge
+	if RunService:IsStudio() then
+		trove:Construct(Bridge, self)
+	end
 end
 
 --[=[

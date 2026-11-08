@@ -13,6 +13,7 @@ local Trove = Dependencies.Trove
 local resolve = require("@self/resolve")
 local layers = require("@self/layers")
 local diff = require("@self/diff")
+local edit = require("@self/edit")
 local detectPlatform = require("./Utility/detectPlatform")
 local Enums = require("./Enums")
 
@@ -20,13 +21,22 @@ export type Definition = resolve.Definition
 export type Resolved = resolve.Resolved
 export type ResolvedInsert = resolve.ResolvedInsert
 export type InsertEntry = resolve.InsertEntry
+export type Transition = resolve.Transition
 export type Platform = detectPlatform.Platform
+export type Changes = edit.Changes
 
 -- How long a chain fades out (and back in) while its inserts are rebuilt
 local DIP_TIME = 0.05
 
 -- Properties a preset can't set on an insert: the chain owns these
 local RESERVED_PROPS = { Name = true, Parent = true, Archivable = true }
+
+-- Names a preset can't have: `Main` is the Main layer's chain key, and `Devices` is the module in a presets folder
+-- that picks each device type's active preset
+local RESERVED_NAMES = { Main = true, Devices = true }
+
+-- The module RegisterFolder reads the active preset per device type from
+local DEVICES_MODULE = "Devices"
 
 -- t
 local tVolume = t.numberConstrained(0, 3)
@@ -45,23 +55,30 @@ local tInsertEntry = t.strictInterface({
 	Remove = t.optional(t.literal(true)),
 	After = t.optional(t.string),
 })
-local tGain = t.strictInterface({
-	Volume = t.optional(tVolume),
-	Inserts = t.optional(t.array(tInsertEntry)),
-})
 local tTransition = t.strictInterface({
 	Time = t.optional(t.numberMin(0)),
 	EasingStyle = t.optional(t.enum(Enum.EasingStyle)),
 	EasingDirection = t.optional(t.enum(Enum.EasingDirection)),
 })
+local tGain = t.strictInterface({
+	Volume = t.optional(tVolume),
+	Inserts = t.optional(t.array(tInsertEntry)),
+	Transition = t.optional(tTransition),
+})
+local tPlatform = t.literal("Mobile", "Desktop", "Console")
 local tDefinition = t.strictInterface({
 	Name = t.string,
 	Extends = t.optional(t.string),
+	Device = t.optional(tPlatform),
 	Transition = t.optional(tTransition),
 	Buses = t.optional(t.map(t.string, tGain)),
 	Main = t.optional(tGain),
 })
-local tPlatform = t.literal("Mobile", "Desktop", "Console")
+local tDevices = t.strictInterface({
+	Mobile = t.optional(t.string),
+	Desktop = t.optional(t.string),
+	Console = t.optional(t.string),
+})
 local tPush = t.tuple(
 	t.string,
 	t.optional(t.strictInterface({
@@ -72,6 +89,10 @@ local tPush = t.tuple(
 -- Copies a gain and its insert entries. Effect items are kept by reference: they're compared by identity
 local function copyGain(gain: resolve.Gain): resolve.Gain
 	local copy = table.clone(gain)
+
+	if gain.Transition then
+		copy.Transition = table.clone(gain.Transition)
+	end
 
 	if gain.Inserts then
 		local inserts = {}
@@ -109,6 +130,49 @@ local function copyDefinition(definition: Definition): Definition
 	end
 
 	return copy
+end
+
+-- Copies a resolved mix. Effect items are kept by reference
+local function copyResolvedGain(gain: resolve.ResolvedGain): resolve.ResolvedGain
+	local inserts = {}
+	for _, insert in gain.Inserts do
+		table.insert(inserts, {
+			Id = insert.Id,
+			Effect = insert.Effect,
+			Props = table.clone(insert.Props),
+			Sources = table.clone(insert.Sources),
+			AddedBy = insert.AddedBy,
+		})
+	end
+
+	local transitionSources = {}
+	for field, source in gain.Sources.Transition do
+		transitionSources[field] = table.clone(source)
+	end
+
+	return {
+		Volume = gain.Volume,
+		Inserts = inserts,
+		Transition = table.clone(gain.Transition),
+		BusTransition = table.clone(gain.BusTransition),
+		Sources = { Volume = gain.Sources.Volume, Transition = transitionSources },
+	}
+end
+
+local function copyResolved(resolved: Resolved): Resolved
+	local buses = {}
+	for bus, gain in resolved.Buses do
+		buses[bus] = copyResolvedGain(gain)
+	end
+
+	return {
+		Layers = table.clone(resolved.Layers),
+		Buses = buses,
+		Main = copyResolvedGain(resolved.Main),
+		Transition = table.clone(resolved.Transition),
+		LayerTransition = table.clone(resolved.LayerTransition),
+		LayerTransitionSources = table.clone(resolved.LayerTransitionSources),
+	}
 end
 
 ---------------------------------------------------------------------
@@ -200,6 +264,10 @@ Presets.__index = Presets
 	A preset can `Extends` another: the parent is merged first. Anything no layer sets stays at volume 1, with no
 	inserts.
 
+	A device type can have several presets. `Device = "Mobile"` marks a preset as one of Mobile's, and the active one
+	is picked by [Presets:SetDevicePreset], the [Orchestra:Start] mapping, or a presets folder's `Devices` module (see
+	[Presets:RegisterFolder]). `Main` and `Devices` can't be preset names.
+
 	```lua
 	local Effect = Orchestra.Enums.Effect
 	local Transform = Orchestra.Enums.Transform
@@ -241,7 +309,11 @@ Presets.__index = Presets
 	- `Remove = true` takes it out.
 	- An insert keeps the type and position it was added with. To change either, remove it and add a new `Id`.
 
-	When the mix changes, numeric properties tween over the `Transition`; other properties switch when it ends. If the
+	**Transitions** can be set on a preset (`Transition`), on one of its buses or Main (`Buses.Music.Transition`),
+	and as a default in [Orchestra:Start]. For each bus the most specific wins: the bus's own, then the layer's, then
+	the default, then 0.5 seconds. Each field (`Time`, `EasingStyle`, `EasingDirection`) resolves on its own.
+
+	When the mix changes, numeric properties tween over the bus's transition; other properties switch when it ends. If the
 	inserts themselves change, the chain fades out for 0.05 seconds, is rebuilt, and fades back in. Inserts are reused
 	by `Id`, and a property no layer sets anymore goes back to its default.
 
@@ -333,6 +405,16 @@ function Presets.new(engine: any)
 	self._engine = engine
 	self._registry = {} :: { [string]: Definition }
 	self._platformPresets = {} :: { [string]: string }
+	-- The active preset per device type from a presets folder's Devices module, and from SetDevicePreset
+	self._devices = {} :: { [string]: string }
+	self._deviceOverrides = {} :: { [string]: string }
+	-- The ModuleScript each preset was registered from, by name (RegisterFolder only)
+	self._sources = {} :: { [string]: ModuleScript }
+	self._devicesSource = nil :: ModuleScript?
+	-- The global default transition, from Orchestra:Start
+	self._globalTransition = nil :: Transition?
+	-- The open edit session, see Presets:Edit
+	self._session = nil :: any
 	-- The goal each Fader was last sent to, by Fader, so re-applying doesn't restart running tweens
 	self._applied = setmetatable({} :: { [any]: number }, { __mode = "k" })
 	self._resolved = nil :: Resolved?
@@ -372,6 +454,11 @@ end
 ]=]
 function Presets:Register(definition: Definition)
 	self:_registerAll({ definition }, "Presets:Register")
+
+	-- Registered from code now, not from a module
+	if typeof(definition) == "table" then
+		self._sources[definition.Name] = nil
+	end
 end
 
 --[=[
@@ -394,6 +481,16 @@ end
 	Orchestra:Start()
 	```
 
+	A ModuleScript named `Devices` directly in `folder` isn't a preset: it picks the active preset per device type,
+	for device types with more than one preset. It returns `{ Mobile: string?, Desktop: string?, Console: string? }`.
+	A device type it leaves out uses the preset named after it, then `Base`. The [Orchestra:Start] mapping and
+	[Presets:SetDevicePreset] beat it.
+
+	```lua
+	-- Presets/Devices
+	return { Mobile = "Mobile Loud" }
+	```
+
 	Every preset is checked before any is registered, and after [Orchestra:Start] the mix is applied once, after all
 	of them are in. If one fails (a module errors or returns something else than a table, a definition is malformed, two
 	modules use the same name, or the new mix doesn't resolve), none are kept and it errors.
@@ -405,6 +502,11 @@ function Presets:RegisterFolder(folder: Instance): { string }
 	assert(t.Instance(folder))
 
 	local modules: { ModuleScript } = {}
+	local devicesModule = folder:FindFirstChild(DEVICES_MODULE)
+	if devicesModule and not devicesModule:IsA("ModuleScript") then
+		devicesModule = nil
+	end
+
 	local function collect(parent: Instance)
 		local children = parent:GetChildren()
 		table.sort(children, function(a, b)
@@ -412,7 +514,9 @@ function Presets:RegisterFolder(folder: Instance): { string }
 		end)
 
 		for _, child in children do
-			if child:IsA("ModuleScript") then
+			if child == devicesModule then
+				continue
+			elseif child:IsA("ModuleScript") then
 				table.insert(modules, child)
 			elseif child:IsA("Folder") then
 				collect(child)
@@ -421,35 +525,59 @@ function Presets:RegisterFolder(folder: Instance): { string }
 	end
 	collect(folder)
 
-	local definitions: { Definition } = {}
-	for _, module in modules do
+	local function load(module: ModuleScript): any
 		local loaded, result = pcall(require :: any, module)
 		if not loaded then
 			error(
 				string.format("Presets:RegisterFolder - %s failed to load: %s", module:GetFullName(), tostring(result)),
-				2
+				3
 			)
 		end
 
 		if typeof(result) ~= "table" then
 			error(
 				string.format(
-					"Presets:RegisterFolder - %s must return a preset table, got a %s",
+					"Presets:RegisterFolder - %s must return a table, got a %s",
 					module:GetFullName(),
 					typeof(result)
 				),
-				2
+				3
 			)
 		end
 
-		local definition = table.clone(result)
+		return result
+	end
+
+	local definitions: { Definition } = {}
+	local sources: { [string]: ModuleScript } = {}
+	for _, module in modules do
+		local definition = table.clone(load(module))
 		if definition.Name == nil then
 			definition.Name = module.Name
 		end
 		table.insert(definitions, definition)
+		if typeof(definition.Name) == "string" then
+			sources[definition.Name] = module
+		end
 	end
 
-	self:_registerAll(definitions, "Presets:RegisterFolder")
+	local devices = nil
+	if devicesModule then
+		devices = table.clone(load(devicesModule :: ModuleScript))
+		local ok, message = tDevices(devices)
+		if not ok then
+			error(string.format("Presets:RegisterFolder - %s: %s", devicesModule:GetFullName(), tostring(message)), 2)
+		end
+	end
+
+	self:_registerAll(definitions, "Presets:RegisterFolder", devices)
+
+	for name, module in sources do
+		self._sources[name] = module
+	end
+	if devicesModule then
+		self._devicesSource = devicesModule
+	end
 
 	local names = {}
 	for _, definition in definitions do
@@ -466,6 +594,10 @@ local function validateDefinition(definition: any): string?
 			then definition.Name
 			else "?"
 		return string.format("Invalid preset '%s': %s", name, tostring(message))
+	end
+
+	if RESERVED_NAMES[definition.Name] then
+		return string.format("'%s' is reserved and can't be a preset name", definition.Name)
 	end
 
 	local checked, checkError = pcall(function()
@@ -487,7 +619,7 @@ end
 
 -- Registers definitions all or nothing: each is checked first, then all are stored, and after Start the mix is
 -- applied once. If that fails, every previous definition is put back.
-function Presets:_registerAll(definitions: { Definition }, context: string)
+function Presets:_registerAll(definitions: { Definition }, context: string, devices: { [string]: string }?)
 	local seen: { [string]: boolean } = {}
 	for _, definition in definitions do
 		local problem = validateDefinition(definition)
@@ -509,19 +641,52 @@ function Presets:_registerAll(definitions: { Definition }, context: string)
 		registry[definition.Name] = table.freeze(copyDefinition(definition))
 	end
 
-	if self._started then
-		self:_applyOrRestore(function()
-			for _, entry in previous do
-				registry[entry.Name] = entry.Definition
+	local previousDevices = self._devices
+
+	local function restore()
+		for _, entry in previous do
+			registry[entry.Name] = entry.Definition
+		end
+		self._devices = previousDevices
+	end
+
+	if devices then
+		for device, name in devices do
+			local definition = registry[name]
+			local problem = if not definition
+				then string.format("the Devices module names unknown preset '%s' for %s", name, device)
+				elseif definition.Device and definition.Device ~= device then string.format(
+					"the Devices module makes '%s' the %s preset, but it's a %s preset",
+					name,
+					device,
+					definition.Device
+				)
+				else nil
+
+			if problem then
+				restore()
+				error(string.format("%s - %s", context, problem), 3)
 			end
-		end, context, nil, 4)
+		end
+
+		self._devices = table.clone(devices)
+	end
+
+	if self._started then
+		self:_applyOrRestore(restore, context, nil, 4)
 	end
 end
 
 -- Applies the mix with tweens. If the new mix doesn't resolve, `restore` undoes the change that caused it and the
 -- error is raised: the live mix is untouched, since every check runs before anything changes
-function Presets:_applyOrRestore(restore: () -> (), context: string, transition: resolve.Transition?, level: number?)
-	local ok, result = pcall(self._apply, self, false, transition)
+function Presets:_applyOrRestore(
+	restore: () -> (),
+	context: string,
+	override: TransitionOverride?,
+	level: number?,
+	instant: boolean?
+)
+	local ok, result = pcall(self._apply, self, instant == true, override)
 	if not ok then
 		restore()
 		error(string.format("%s - %s", context, tostring(result)), level or 3)
@@ -658,12 +823,35 @@ function Presets:GetSnapshots(): { { Name: string, Priority: number } }
 	return result
 end
 
--- The Transition a preset sets itself, merged up its Extends chain (the preset's own fields win), or nil if none does
-function Presets:_transitionOf(name: string): resolve.Transition?
-	local merged: { [string]: any } = {}
+export type TransitionOverride = {
+	Layer: Transition?,
+	Buses: { [string]: Transition },
+	Main: Transition?,
+}
+
+-- The transitions a preset sets itself, merged up its Extends chain (the preset's own fields win), or nil if it sets
+-- none: its layer Transition, and each bus's and Main's own Transition. A snapshot's push and pop tween with these.
+function Presets:_transitionOf(name: string): TransitionOverride?
+	local override: TransitionOverride = { Buses = {} }
 	local found = false
 	local current: string? = name
 	local visited: { [string]: boolean } = {}
+
+	-- Fields already set by a preset further down the chain win
+	local function fill(target: { [string]: any }?, source: Transition?): { [string]: any }?
+		if not source then
+			return target
+		end
+
+		found = true
+		local result = target or {}
+		for key, value in source :: any do
+			if result[key] == nil then
+				result[key] = value
+			end
+		end
+		return result
+	end
 
 	while current and not visited[current] do
 		visited[current] = true
@@ -673,19 +861,20 @@ function Presets:_transitionOf(name: string): resolve.Transition?
 			break
 		end
 
-		if definition.Transition then
-			found = true
-			for key, value in definition.Transition :: any do
-				if merged[key] == nil then
-					merged[key] = value
-				end
+		override.Layer = fill(override.Layer :: any, definition.Transition) :: any
+		if definition.Main then
+			override.Main = fill(override.Main :: any, definition.Main.Transition) :: any
+		end
+		if definition.Buses then
+			for bus, gain in definition.Buses do
+				override.Buses[bus] = fill(override.Buses[bus] :: any, gain.Transition) :: any
 			end
 		end
 
 		current = definition.Extends
 	end
 
-	return if found then merged :: any else nil
+	return if found then override else nil
 end
 
 --[=[
@@ -701,30 +890,7 @@ function Presets:GetResolved(): Resolved?
 		return nil
 	end
 
-	local function copy(gain: resolve.ResolvedGain): resolve.ResolvedGain
-		local inserts = {}
-		for _, insert in gain.Inserts do
-			table.insert(inserts, {
-				Id = insert.Id,
-				Effect = insert.Effect,
-				Props = table.clone(insert.Props),
-				Sources = table.clone(insert.Sources),
-			})
-		end
-		return { Volume = gain.Volume, Inserts = inserts }
-	end
-
-	local buses = {}
-	for bus, gain in resolved.Buses do
-		buses[bus] = copy(gain)
-	end
-
-	return {
-		Layers = table.clone(resolved.Layers),
-		Buses = buses,
-		Main = copy(resolved.Main),
-		Transition = table.clone(resolved.Transition),
-	}
+	return copyResolved(resolved)
 end
 
 --[=[
@@ -781,20 +947,133 @@ function Presets:SetOutputProfile(name: string?)
 	end, "Presets:SetOutputProfile")
 end
 
--- The preset for the current platform: the mapped name, else one named after the platform, else Base
-function Presets:_platformPresetName(): string?
-	local platform = self.Platform
-	if not platform then
-		return nil
+--[=[
+	@within Presets
+	Makes `name` the active preset for a device type, for this session: it beats the `Presets` mapping in
+	[Orchestra:Start] and the presets folder's `Devices` module (see [Presets:RegisterFolder]). Pass `nil` to go back
+	to those. Tweens to the new mix when it's the current platform.
+
+	Errors if no preset has that name, or the preset's `Device` is another device type.
+
+	@param device "Mobile" | "Desktop" | "Console"
+	@param name string? -- A registered preset, or nil
+	@return Promise -- Resolves when every tween completes; right away before Start or for another platform
+]=]
+function Presets:SetDevicePreset(device: Platform, name: string?)
+	assert(t.tuple(tPlatform, t.optional(t.string))(device, name))
+
+	if name then
+		local definition = self._registry[name]
+		if not definition then
+			error(string.format("Presets:SetDevicePreset - Unknown preset '%s'", name), 2)
+		end
+
+		if definition.Device and definition.Device ~= device then
+			error(
+				string.format(
+					"Presets:SetDevicePreset - '%s' is a %s preset and can't be the %s preset",
+					name,
+					definition.Device,
+					device
+				),
+				2
+			)
+		end
 	end
 
-	local mapped = self._platformPresets[platform]
-	if mapped then
-		return mapped
+	local previous = self._deviceOverrides[device]
+	self._deviceOverrides[device] = name
+
+	if not self._started then
+		return Promise.resolve()
 	end
 
-	if self._registry[platform] then
-		return platform
+	return self:_applyOrRestore(function()
+		self._deviceOverrides[device] = previous
+	end, "Presets:SetDevicePreset")
+end
+
+--[=[
+	@within Presets
+	Returns the active preset for a device type: the one [Presets:SetDevicePreset] picked, else the [Orchestra:Start]
+	mapping, else the `Devices` module, else the preset named after the device type, else `Base`. `nil` if none
+	exists.
+
+	@param device "Mobile" | "Desktop" | "Console"
+	@return string?
+]=]
+function Presets:GetDevicePreset(device: Platform): string?
+	assert(tPlatform(device))
+
+	return self:_devicePresetName(device)
+end
+
+--[=[
+	@within Presets
+	Returns the presets made for a device type, sorted by name: those whose `Device` is `device`, and the one named
+	after it.
+
+	@param device "Mobile" | "Desktop" | "Console"
+	@return { string }
+]=]
+function Presets:GetDevicePresets(device: Platform): { string }
+	assert(tPlatform(device))
+
+	local names = {}
+	for name, definition in self._registry do
+		if definition.Device == device or (name == device and definition.Device == nil) then
+			table.insert(names, name)
+		end
+	end
+	table.sort(names)
+
+	return names
+end
+
+--[=[
+	@within Presets
+	Returns the ModuleScript a preset was registered from by [Presets:RegisterFolder], or `nil` for a preset
+	registered with [Presets:Register].
+
+	@param name string
+	@return ModuleScript?
+]=]
+function Presets:GetSource(name: string): ModuleScript?
+	return self._sources[name]
+end
+
+--[=[
+	@within Presets
+	Returns the `Devices` ModuleScript [Presets:RegisterFolder] read, if any.
+
+	@return ModuleScript?
+]=]
+function Presets:GetDevicesSource(): ModuleScript?
+	return self._devicesSource
+end
+
+--[=[
+	@within Presets
+	Returns a copy of a registered preset's definition, or `nil`. Effect items are kept by reference.
+
+	@param name string
+	@return Definition?
+]=]
+function Presets:GetDefinition(name: string): Definition?
+	local definition = self._registry[name]
+	return if definition then copyDefinition(definition) else nil
+end
+
+-- The active preset for a device type: SetDevicePreset, else the Start mapping, else the Devices module, else one named
+-- after the device type, else Base
+function Presets:_devicePresetName(device: Platform): string?
+	local chosen = self._deviceOverrides[device] or self._platformPresets[device] or self._devices[device]
+	if chosen then
+		return chosen
+	end
+
+	if self._registry[device] then
+		return device
 	end
 
 	if self._registry.Base then
@@ -804,20 +1083,52 @@ function Presets:_platformPresetName(): string?
 	return nil
 end
 
+-- The preset for the current platform
+function Presets:_platformPresetName(): string?
+	local platform = self.Platform
+	if not platform then
+		return nil
+	end
+
+	return self:_devicePresetName(platform)
+end
+
 -- Called by Orchestra:Start once the buses exist: picks the platform and applies the mix without tweening
-function Presets:_start(platform: Platform?, platformPresets: { [string]: string }?)
+function Presets:_start(platform: Platform?, platformPresets: { [string]: string }?, transition: Transition?)
 	self._platformPresets = if platformPresets then table.clone(platformPresets) else {}
+	self._globalTransition = if transition then table.clone(transition) else nil
 	self.Platform = platform or self.Platform or detectPlatform()
 	self._started = true
 
 	self:_apply(true)
 end
 
--- Resolves the layers, then sends every bus Fader and Master to its volume and every chain to its inserts.
--- `transitionOverride` replaces the mix's Transition fields it sets, for a snapshot's push and pop.
-function Presets:_apply(instant: boolean, transitionOverride: resolve.Transition?)
+-- Resolves the layers, then sends every bus Fader and Master to its volume and every chain to its inserts, each
+-- tweening with its own transition. `override` (a snapshot's transitions, for its push and pop) replaces the
+-- fields it sets: its bus-level fields first, then its layer-level ones, then the resolved mix.
+function Presets:_apply(instant: boolean, override: TransitionOverride?)
 	local engine = self._engine
-	local resolved = resolve(self._registry, self:GetLayers(), engine:GetBusNames())
+
+	-- A preset made for one device type can't be another's
+	local platform = self.Platform
+	local platformPreset = self:_platformPresetName()
+	if platform and platformPreset then
+		local definition = self._registry[platformPreset]
+		if definition and definition.Device and definition.Device ~= platform then
+			error(
+				string.format(
+					"Preset '%s' is a %s preset and can't be the %s preset",
+					platformPreset,
+					definition.Device,
+					platform
+				),
+				0
+			)
+		end
+	end
+
+	local resolved =
+		resolve(self._registry, self:GetLayers(), engine:GetBusNames(), { Transition = self._globalTransition })
 
 	-- Check every insert's props before changing anything: entries that only override props are checked here
 	local function checkGain(gain: resolve.ResolvedGain, where: string)
@@ -838,23 +1149,37 @@ function Presets:_apply(instant: boolean, transitionOverride: resolve.Transition
 
 	self._resolved = resolved
 
-	local transition = table.clone(resolved.Transition)
-	if transitionOverride then
-		for key, value in transitionOverride :: any do
-			(transition :: any)[key] = value
+	-- The TweenInfo a bus (or Main) moves with, or nil to switch right away
+	local function tweenInfoFor(key: string, gain: resolve.ResolvedGain): TweenInfo?
+		if instant then
+			return nil
 		end
-	end
 
-	local snap = instant or transition.Time == 0
-	local tweenInfo = TweenInfo.new(
-		transition.Time,
-		transition.EasingStyle or Enum.EasingStyle.Linear,
-		transition.EasingDirection or Enum.EasingDirection.InOut
-	)
+		local transition: { [string]: any } = table.clone(gain.Transition)
+		if override then
+			for field, value in (override.Layer or {}) :: any do
+				transition[field] = value
+			end
+			local own = if key == "Main" then override.Main else override.Buses[key]
+			for field, value in (own or {}) :: any do
+				transition[field] = value
+			end
+		end
+
+		if transition.Time == 0 then
+			return nil
+		end
+
+		return TweenInfo.new(
+			transition.Time,
+			transition.EasingStyle or Enum.EasingStyle.Linear,
+			transition.EasingDirection or Enum.EasingDirection.InOut
+		)
+	end
 
 	local promises = {}
 
-	local function send(fader: any, volume: number)
+	local function send(fader: any, volume: number, tweenInfo: TweenInfo?)
 		-- Already there, or a running tween is already heading there
 		if not instant and self._applied[fader] == volume then
 			return
@@ -862,36 +1187,449 @@ function Presets:_apply(instant: boolean, transitionOverride: resolve.Transition
 
 		self._applied[fader] = volume
 
-		if snap then
-			fader:Set(volume)
-		else
+		if tweenInfo then
 			table.insert(promises, fader:Tween(volume, tweenInfo))
+		else
+			fader:Set(volume)
 		end
 	end
 
-	for bus, gain in resolved.Buses do
-		send(engine.Mixes[bus], gain.Volume)
-	end
-
-	send(engine.Master, resolved.Main.Volume)
-
-	local function sendInserts(key: string, chain: any, inserts: { ResolvedInsert })
-		local promise = self:_applyInserts(key, chain, inserts, if snap then nil else tweenInfo)
+	local function sendInserts(key: string, chain: any, inserts: { ResolvedInsert }, tweenInfo: TweenInfo?)
+		local promise = self:_applyInserts(key, chain, inserts, tweenInfo)
 		if promise then
 			table.insert(promises, promise)
 		end
 	end
 
 	for bus, gain in resolved.Buses do
-		sendInserts("Bus:" .. bus, engine.Inserts[bus], gain.Inserts)
+		local tweenInfo = tweenInfoFor(bus, gain)
+		send(engine.Mixes[bus], gain.Volume, tweenInfo)
+		sendInserts("Bus:" .. bus, engine.Inserts[bus], gain.Inserts, tweenInfo)
 	end
 
-	sendInserts("Main", engine.MainInserts, resolved.Main.Inserts)
+	local mainTweenInfo = tweenInfoFor("Main", resolved.Main)
+	send(engine.Master, resolved.Main.Volume, mainTweenInfo)
+	sendInserts("Main", engine.MainInserts, resolved.Main.Inserts, mainTweenInfo)
 
 	-- No arguments: a BindableEvent copies them, and Effect items are cyclic tables
 	self._changedEvent:Fire()
 
 	return Promise.all(promises)
+end
+
+---------------------------------------------------------------------
+-- Edit sessions
+
+--[=[
+	@class EditSession
+	@tag Engine
+
+	Live edits to one preset, returned by [Presets:Edit]: what a desk does between recalling a scene and storing it.
+	Every edit is heard right away (no transition) and is undone by [EditSession:Recall] until it's stored.
+
+	Chains are named by bus, or `"Main"` for the Main layer and Master.
+
+	```lua
+	local session = Orchestra.Presets:Edit("Mobile")
+	session:SetVolume("Music", 0.65)
+	session:SetInsertProp("Main", "Glue", "Ratio", 4)
+
+	local stored = session:Store() -- only what differs from Base
+	session:End()
+	```
+]=]
+
+--[=[
+	@prop Target string
+	@within EditSession
+	@readonly
+
+	The preset being edited.
+]=]
+
+--[=[
+	@prop Active boolean
+	@within EditSession
+	@readonly
+
+	False once [EditSession:End] has run.
+]=]
+
+--[=[
+	@prop Dirty boolean
+	@within EditSession
+	@readonly
+
+	Whether there are edits that aren't stored.
+]=]
+
+local tChain = t.string
+local tEditField = t.literal("Time", "EasingStyle", "EasingDirection")
+
+--[=[
+	@within Presets
+	Starts editing a preset live. The preset must be in the mix: the device preset, the output profile, a pushed
+	snapshot, or a preset one of those extends. Only one session can be open at a time.
+
+	Errors before [Orchestra:Start], for an unknown preset, a preset that isn't in the mix, or while another session
+	is open.
+
+	@param target string
+	@return EditSession
+]=]
+function Presets:Edit(target: string)
+	assert(t.string(target))
+
+	if not self._started then
+		error("Presets:Edit - Call Orchestra:Start first", 2)
+	end
+
+	if self._session then
+		error(string.format("Presets:Edit - Already editing '%s'; End that session first", self._session.Target), 2)
+	end
+
+	local original = self._registry[target]
+	if not original then
+		error(string.format("Presets:Edit - Unknown preset '%s'", target), 2)
+	end
+
+	local resolved = self._resolved :: Resolved
+	if not table.find(resolved.Layers, target) then
+		error(
+			string.format(
+				"Presets:Edit - '%s' isn't in the mix (%s); make it the device preset, the output profile, or push it",
+				target,
+				table.concat(resolved.Layers, " > ")
+			),
+			2
+		)
+	end
+
+	local presets = self
+	local engine = self._engine
+
+	-- The definition as last stored, and the working copy the edits go into
+	local stored: Definition = original
+	local working: Definition = copyDefinition(original)
+
+	local session = {
+		Target = target,
+		Active = true,
+		Dirty = false,
+	}
+
+	local function assertActive(context: string)
+		if not session.Active then
+			error(string.format("EditSession:%s - The session has ended", context), 3)
+		end
+	end
+
+	local function assertChain(chain: string, context: string)
+		if chain ~= edit.MAIN and not engine.Mixes[chain] then
+			error(string.format("EditSession:%s - Unknown chain '%s'", context, chain), 3)
+		end
+	end
+
+	-- The live inserts of a chain, as last applied
+	local function liveInserts(chain: string): { ResolvedInsert }
+		local mix = presets._resolved :: Resolved
+		return if chain == edit.MAIN then mix.Main.Inserts else mix.Buses[chain].Inserts
+	end
+
+	local function hasInsert(chain: string, id: string): boolean
+		for _, insert in liveInserts(chain) do
+			if insert.Id == id then
+				return true
+			end
+		end
+		return false
+	end
+
+	-- Applies one edit to a copy of the working definition and plays it. On an error, nothing changes
+	local function change(context: string, apply: (definition: Definition) -> ())
+		local candidate = copyDefinition(working)
+
+		local ok: boolean, message: any = (pcall :: any)(apply, candidate)
+		if not ok then
+			error(string.format("EditSession:%s - %s", context, tostring(message)), 3)
+		end
+
+		local problem = validateDefinition(candidate)
+		if problem then
+			error(string.format("EditSession:%s - %s", context, problem), 3)
+		end
+
+		local before = presets._registry[target]
+		presets._registry[target] = table.freeze(copyDefinition(candidate))
+		presets:_applyOrRestore(function()
+			presets._registry[target] = before
+		end, "EditSession:" .. context, nil, 4, true)
+
+		working = candidate
+		session.Dirty = true
+	end
+
+	-- The resolved mix of `name`'s Extends chain alone, with `definition` registered as `name`
+	local function resolveWith(name: string, definition: Definition, layerNames: { string }): Resolved
+		local registry = table.clone(presets._registry)
+		registry[name] = definition
+		return resolve(registry, layerNames, engine:GetBusNames())
+	end
+
+	--[=[
+		@within EditSession
+		Sets a bus's volume, or Master's for `"Main"`.
+
+		@param chain string -- A bus name, or "Main"
+		@param volume number -- 0 - 3
+	]=]
+	function session.SetVolume(_self: any, chain: string, volume: number)
+		assertActive("SetVolume")
+		assert(t.tuple(tChain, tVolume)(chain, volume))
+		assertChain(chain, "SetVolume")
+
+		change("SetVolume", function(definition)
+			edit.setVolume(definition, chain, volume)
+		end)
+	end
+
+	--[=[
+		@within EditSession
+		Sets one field of a transition: the preset's own with `chain` nil, or a bus's (or Main's).
+
+		@param chain string? -- A bus name, "Main", or nil for the preset's Transition
+		@param field "Time" | "EasingStyle" | "EasingDirection"
+		@param value number | Enum.EasingStyle | Enum.EasingDirection
+	]=]
+	function session.SetTransition(_self: any, chain: string?, field: string, value: any)
+		assertActive("SetTransition")
+		assert(t.tuple(t.optional(tChain), tEditField)(chain, field))
+		if chain then
+			assertChain(chain, "SetTransition")
+		end
+
+		change("SetTransition", function(definition)
+			edit.setTransition(definition, chain, field, value)
+		end)
+	end
+
+	--[=[
+		@within EditSession
+		Sets a property of an insert in the mix, `Bypass` included. Errors if the chain has no insert with that Id,
+		or the property doesn't exist on it.
+
+		@param chain string -- A bus name, or "Main"
+		@param id string
+		@param prop string
+		@param value any
+	]=]
+	function session.SetInsertProp(_self: any, chain: string, id: string, prop: string, value: any)
+		assertActive("SetInsertProp")
+		assert(t.tuple(tChain, t.string, t.string)(chain, id, prop))
+		assertChain(chain, "SetInsertProp")
+
+		if not hasInsert(chain, id) then
+			error(string.format("EditSession:SetInsertProp - Chain '%s' has no insert '%s'", chain, id), 2)
+		end
+
+		change("SetInsertProp", function(definition)
+			edit.setInsertProp(definition, chain, id, prop, value)
+		end)
+	end
+
+	--[=[
+		@within EditSession
+		Adds an insert, after the one named by `after` or at the end of the preset's inserts.
+
+		@param chain string -- A bus name, or "Main"
+		@param id string -- Not used by any insert in the chain
+		@param effect EnumItem -- An [Enums.Effect] or [Enums.Transform] item
+		@param after string?
+	]=]
+	function session.AddInsert(_self: any, chain: string, id: string, effect: any, after: string?)
+		assertActive("AddInsert")
+		assert(t.tuple(tChain, t.string, tInsertType, t.optional(t.string))(chain, id, effect, after))
+		assertChain(chain, "AddInsert")
+
+		if hasInsert(chain, id) then
+			error(string.format("EditSession:AddInsert - Chain '%s' already has an insert '%s'", chain, id), 2)
+		end
+
+		if after and not hasInsert(chain, after) then
+			error(string.format("EditSession:AddInsert - Chain '%s' has no insert '%s'", chain, after), 2)
+		end
+
+		change("AddInsert", function(definition)
+			edit.addInsert(definition, chain, id, effect, after)
+		end)
+	end
+
+	--[=[
+		@within EditSession
+		Takes an insert out of the chain.
+
+		@param chain string -- A bus name, or "Main"
+		@param id string
+	]=]
+	function session.RemoveInsert(_self: any, chain: string, id: string)
+		assertActive("RemoveInsert")
+		assert(t.tuple(tChain, t.string)(chain, id))
+		assertChain(chain, "RemoveInsert")
+
+		if not hasInsert(chain, id) then
+			error(string.format("EditSession:RemoveInsert - Chain '%s' has no insert '%s'", chain, id), 2)
+		end
+
+		change("RemoveInsert", function(definition)
+			edit.removeInsert(definition, chain, id)
+		end)
+	end
+
+	--[=[
+		@within EditSession
+		Returns the definition [EditSession:Store] would store: the edited preset, keeping only what differs from the
+		presets it extends.
+
+		@return Definition
+	]=]
+	function session.GetDefinition(_self: any): Definition
+		local parentLayers = if working.Extends then { working.Extends } else {}
+		local changes = edit.diff(resolveWith(target, working, parentLayers), resolveWith(target, working, { target }))
+
+		return {
+			Name = target,
+			Extends = working.Extends,
+			Device = working.Device,
+			Transition = changes.Transition,
+			Buses = changes.Buses,
+			Main = changes.Main,
+		}
+	end
+
+	--[=[
+		@within EditSession
+		Stores the edits into the preset: it's registered again with [EditSession:GetDefinition], which sounds the
+		same as the edits. Returns that definition.
+
+		@return Definition
+	]=]
+	function session.Store(_self: any): Definition
+		assertActive("Store")
+
+		local definition = session.GetDefinition(session)
+		local before = presets._registry[target]
+		presets._registry[target] = table.freeze(copyDefinition(definition))
+		presets:_applyOrRestore(function()
+			presets._registry[target] = before
+		end, "EditSession:Store", nil, 3, true)
+
+		stored = presets._registry[target]
+		working = copyDefinition(definition)
+		session.Dirty = false
+
+		return copyDefinition(definition)
+	end
+
+	--[=[
+		@within EditSession
+		Registers the edits as a new preset named `name`, and returns its definition. The session goes on editing
+		the target, with the edits still live: recall them and push the new snapshot, or make the new preset a
+		device's active preset, to hear it.
+
+		With `Extends`, the new preset extends that preset and keeps only what differs from it (pass the target for
+		a variation of it). Without, it holds only the edits, on top of whatever the target sets: the shape of a
+		snapshot.
+
+		Errors if `name` is taken or reserved.
+
+		@param name string
+		@param options { Device: ("Mobile" | "Desktop" | "Console")?, Extends: string? }?
+		@return Definition
+	]=]
+	function session.StoreAs(_self: any, name: string, options: { Device: Platform?, Extends: string? }?): Definition
+		assertActive("StoreAs")
+		assert(t.tuple(
+			t.string,
+			t.optional(t.strictInterface({
+				Device = t.optional(tPlatform),
+				Extends = t.optional(t.string),
+			}))
+		)(name, options))
+
+		if presets._registry[name] then
+			error(string.format("EditSession:StoreAs - A preset named '%s' already exists", name), 2)
+		end
+
+		local extends = options and options.Extends
+		local parent = if extends
+			then resolveWith(target, stored, { extends })
+			else resolveWith(target, stored, { target })
+		local changes = edit.diff(parent, resolveWith(target, working, { target }))
+
+		local definition: Definition = {
+			Name = name,
+			Extends = extends,
+			Device = options and options.Device,
+			Transition = changes.Transition,
+			Buses = changes.Buses,
+			Main = changes.Main,
+		}
+
+		presets:_registerAll({ definition }, "EditSession:StoreAs")
+
+		return copyDefinition(definition)
+	end
+
+	--[=[
+		@within EditSession
+		Throws away the edits since the last store, and goes back to the stored preset right away.
+	]=]
+	function session.Recall(_self: any)
+		assertActive("Recall")
+
+		if not session.Dirty then
+			return
+		end
+
+		local before = presets._registry[target]
+		presets._registry[target] = stored
+		presets:_applyOrRestore(function()
+			presets._registry[target] = before
+		end, "EditSession:Recall", nil, 3, true)
+
+		working = copyDefinition(stored)
+		session.Dirty = false
+	end
+
+	--[=[
+		@within EditSession
+		Ends the session, recalling edits that aren't stored. Ending twice does nothing.
+	]=]
+	function session.End(_self: any)
+		if not session.Active then
+			return
+		end
+
+		session.Recall(session)
+		session.Active = false
+		if presets._session == session then
+			(presets :: any)._session = nil
+		end
+	end
+
+	self._session = session
+
+	return session
+end
+
+--[=[
+	@within Presets
+	Returns the open [EditSession], if any.
+
+	@return EditSession?
+]=]
+function Presets:GetEditSession()
+	return self._session
 end
 
 ---------------------------------------------------------------------
