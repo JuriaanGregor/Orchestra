@@ -199,8 +199,11 @@ return {
 - **Rule: preset modules are data.** Publishing replaces everything below the leading comment block, so helpers or
   computed values in a preset module would be lost. The review warns when a module has more than a single `return`
   of a table.
-- The serializer is pure (`src/Plugin/serialize.luau`) and has specs: a round trip of serialize, load and compare
-  should match for every demo preset.
+- The serializer is pure (`src/Orchestra/Studio/serialize.luau`, so the plugin and Jest can both load it) and has
+  specs. The round trip (serialize, load, compare) matches for every demo preset, and stylua leaves its output
+  unchanged.
+- Pending stores go through plugin settings, which only take JSON. `Studio/codec.luau` writes EnumItems,
+  NumberRange, Vector2/3, Color3 and infinite numbers as tagged tables, and reads them back.
 
 ### 6. The plugin
 
@@ -232,7 +235,7 @@ at 0 dB, so it needs a fix before the plugin can use it.
 1. ~~**Spike**~~: done, see Spike results.
 2. ~~**SDK**~~ (done): `edit.luau` and pruning, owners per value, edit sessions, `GetSource`, and the Studio bridge, all with
    specs.
-3. **Serializer** and its round-trip specs.
+3. ~~**Serializer**~~ (done): `Studio/serialize.luau` and `Studio/codec.luau`, with specs.
 4. **Plugin**: the Review view and Publish first (they can be tested with a hand-made pending store), then the Desk
    view.
 5. **Metering and dB faders** (the next piece of the vision, built on this plugin).
@@ -279,6 +282,9 @@ Notes:
 - 2026-11-08: SDK step done on `feature/capture-sdk`: `Presets/edit.luau` (with specs), value sources and per-bus
   transitions in `resolve`, edit sessions, device presets, `GetSource`, and `Studio/Bridge.luau`. Checked live
   through the bridge from a separate script context during a playtest.
+- 2026-11-08: Serializer done. All 7 demo presets round-trip to the same definition and give stable output. Four
+  come out byte-identical; Base and Mobile differ only in prop order (props are sorted), and Underwater fits one
+  insert on a single line.
 
 ## Open questions
 

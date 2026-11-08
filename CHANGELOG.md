@@ -11,6 +11,7 @@ Groundwork for the Studio plugin's live mixing: edit a preset while the game run
 - **Transitions per bus and globally**: `Transition` on a bus or on Main in a preset, and `Orchestra:Start({ Transition = ... })` as the default. The most specific wins: bus, then layer, then global. A snapshot's push and pop use its own transitions per bus.
 - **Value sources**: the resolved mix records which preset set each volume and transition field (`Sources`), and which preset added each insert (`AddedBy`).
 - `Presets:GetSource` and `GetDevicesSource` (the ModuleScripts `RegisterFolder` read), and `Presets:GetDefinition`.
+- **Preset serializer** (`Studio/serialize`): writes a definition as preset module source, keeping the module's comments, and tells whether an existing module is plain data. `Studio/codec` makes definitions safe for plugin settings (JSON).
 - **Studio bridge**: in Studio, `Orchestra:Start` adds `OrchestraBridge` and `OrchestraBridgeChanged` to `SoundService.Mixes`, so the plugin can drive the live mix.
 
 ### Changed
