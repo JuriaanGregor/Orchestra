@@ -8,10 +8,13 @@ local Jest = require(DevPackages:FindFirstChild("Jest") or error("Jest not found
 local Orchestra = Packages:FindFirstChild("Orchestra") or error("Orchestra not found in Packages")
 assert(Orchestra:FindFirstChild("jest.config"), "Orchestra has no jest.config")
 
+-- The plugin's pure helpers, mounted by test.project.json (the plugin itself is built from plugin.project.json)
+local Plugin = DevPackages:FindFirstChild("OrchestraPlugin") or error("OrchestraPlugin not found in DevPackages")
+
 local status, result = Jest.runCLI(Orchestra, {
 	ci = true,
 	verbose = false,
-}, { Orchestra }):awaitStatus()
+}, { Orchestra, Plugin }):awaitStatus()
 
 if status == "Rejected" then
 	print(result)

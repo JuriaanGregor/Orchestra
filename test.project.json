@@ -16,6 +16,15 @@
                 "$path": "DevPackages",
                 "JestGlobals": {
                     "$path": "scripts/JestGlobals.luau"
+                },
+                "OrchestraPlugin": {
+                    "$className": "Folder",
+                    "Util": {
+                        "$path": "src/Plugin/Util"
+                    },
+                    "jest.config": {
+                        "$path": "src/Plugin/jest.config.luau"
+                    }
                 }
             }
 		},

@@ -4,6 +4,9 @@
 
 	Plays a track through an Equalizer, splits it into stereo channels, and sends Left / Right
 	to two emitters placed either side of the origin. An analyzer is wired off the Equalizer.
+
+	Silent placeholder sources on SFX (3D), UI (2D) and Dialogue (text to speech) give the Orchestra Desk's Inputs view
+	something to list on more than one bus.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -82,6 +85,29 @@ local function DemoScene(engine: any)
 		{ Instance = audioTransform.Instance, PinType = Enums.Pin.Output, Pin = "Right" },
 		{ Instance = emitterR.Instance, PinType = Enums.Pin.Input }
 	)
+
+	-- Silent placeholders on other buses, so the desk's Inputs view has sources to show: streams with no audio, so
+	-- they're found and metered but play nothing
+	local footstepsPart = trove:Add(createPart("Footsteps", Vector3.new(0, 4, 12), 1))
+	local footsteps = trove:Construct(engine.Layer, Enums.Stream.Player, footstepsPart, { Name = "Footsteps" })
+	local footstepsEmitter = trove:Construct(engine.Output, Enums.Output.Emitter, footstepsPart, {
+		AudioInteractionGroup = "SFX",
+		Name = "FootstepsEmitter",
+	})
+	footsteps.Routing:WireTo(footstepsEmitter.In)
+
+	if engine.Inserts.UI then
+		local click = trove:Construct(engine.Layer, Enums.Stream.Player, engine.Inserts.UI.Instance, { Name = "Click" })
+		click.Routing:WireTo(engine.Inserts.UI.In)
+	end
+
+	local narratorPart = trove:Add(createPart("Narrator", Vector3.new(0, 4, -12), 1))
+	local narrator = trove:Construct(engine.Layer, Enums.Stream.TextToSpeech, narratorPart, { Name = "Narrator" })
+	local narratorEmitter = trove:Construct(engine.Output, Enums.Output.Emitter, narratorPart, {
+		AudioInteractionGroup = "Dialogue",
+		Name = "NarratorEmitter",
+	})
+	narrator.Routing:WireTo(narratorEmitter.In)
 
 	-- Play the Stream connected to the AudioLayer
 	audioLayer.Stream:Play()

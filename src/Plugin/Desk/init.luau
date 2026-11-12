@@ -1,0 +1,890 @@
+--!strict
+--[[
+	The Orchestra Desk: the plugin's panel during a playtest, for mixing by ear while the game runs. A dock widget with
+	its own toolbar button (the edit-mode toolbar isn't shown in a playtest).
+
+	Everything it changes is live only: it lasts until the playtest stops.
+]]
+
+local RunService = game:GetService("RunService")
+
+local Fusion = require(script.Parent.DevPackages.Fusion)
+local Palette = require(script.Palette)
+local Taps = require(script.Taps)
+local State = require(script.State)
+local ChannelStrip = require(script.Components.ChannelStrip)
+local InsideView = require(script.Components.InsideView)
+local Dependencies = require(script.Parent.Dependencies)
+local volume = Dependencies.volume
+local TestHooks = require(script.Parent.TestHooks)
+
+local Children = Fusion.Children
+local Child = Fusion.Child
+local OnEvent = Fusion.OnEvent
+
+type Scope = Fusion.Scope<typeof(Fusion)>
+
+local OPEN_SETTING = "Orchestra_DeskOpen"
+
+local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
+	local scope = Fusion.scoped(Fusion)
+	local colors = Palette.Colors
+
+	local widget = plugin:CreateDockWidgetPluginGuiAsync(
+		"OrchestraDesk",
+		DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Float, false, false, 1100, 560, 640, 480)
+	)
+	widget.Name = "OrchestraDesk"
+	widget.Title = "Orchestra Desk"
+	widget.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	table.insert(scope, widget)
+
+	local toolbar = plugin:CreateToolbar("Orchestra Desk")
+	local button = toolbar:CreateButton("OrchestraDesk", "Mix the running game on the Orchestra Desk", "", "Desk")
+	button.ClickableWhenViewportHidden = true
+	button.Click:Connect(function()
+		widget.Enabled = not widget.Enabled
+	end)
+	table.insert(
+		scope,
+		widget:GetPropertyChangedSignal("Enabled"):Connect(function()
+			button:SetActive(widget.Enabled)
+			plugin:SetSetting(OPEN_SETTING, widget.Enabled)
+		end)
+	)
+
+	local taps = Taps.new()
+	table.insert(scope, function()
+		taps:Destroy()
+	end)
+
+	local state = State(scope, bridge)
+
+	-- Fader drags. While dragging, the mouse position is read from the widget every frame, so the fader follows
+	-- smoothly whether or not move events arrive. A transparent layer covers the widget during the drag to catch the
+	-- release anywhere; the track catches it too, and losing focus ends it.
+	local dragMove: ((number) -> ())? = nil
+	local dragEnd: (() -> ())? = nil
+	local dragLoop: RBXScriptConnection? = nil
+	local dragging = scope:Value(false)
+	local scroller: ScrollingFrame? = nil
+
+	local function stopDrag()
+		local finish = dragEnd
+		dragMove, dragEnd = nil, nil
+		if dragLoop then
+			dragLoop:Disconnect()
+			dragLoop = nil
+		end
+		dragging:set(false)
+		if finish then
+			finish()
+		end
+	end
+
+	local drag = {
+		begin = function(startY: number, onMove: (number) -> (), onEnd: () -> ())
+			stopDrag()
+			dragMove, dragEnd = onMove, onEnd
+			dragging:set(true)
+			-- `startY` comes from mouseY too, so this is 0 unless the mouse moved before the drag began
+			local origin = widget:GetRelativeMousePosition().Y - startY
+			dragLoop = RunService.Heartbeat:Connect(function()
+				local move = dragMove
+				if move then
+					move(widget:GetRelativeMousePosition().Y - origin)
+				end
+			end)
+		end,
+		mouseY = function(): number
+			return widget:GetRelativeMousePosition().Y
+		end,
+		mouseX = function(): number
+			return widget:GetRelativeMousePosition().X
+		end,
+		beginPoint = function(onMove: (number, number) -> (), onEnd: () -> ())
+			stopDrag()
+			local lastX, lastY = nil :: number?, nil :: number?
+			dragMove, dragEnd = function() end, onEnd
+			dragging:set(true)
+			dragLoop = RunService.Heartbeat:Connect(function()
+				if not dragMove then
+					return
+				end
+				local mouse = widget:GetRelativeMousePosition()
+				if mouse.X ~= lastX or mouse.Y ~= lastY then
+					lastX, lastY = mouse.X, mouse.Y
+					onMove(mouse.X, mouse.Y)
+				end
+			end)
+		end,
+		finish = stopDrag,
+		hover = function(over: boolean)
+			if scroller then
+				scroller.ScrollingEnabled = not over
+			end
+		end,
+	}
+	table.insert(scope, widget.WindowFocusReleased:Connect(stopDrag))
+	table.insert(scope, stopDrag)
+
+	-- A reading that follows a tap on whatever instance `source()` returns (it may appear later, after Start)
+	local function readingOf(innerScope: Scope, source: () -> Instance?): Fusion.Value<Taps.Reading>
+		local reading = innerScope:Value({ Rms = -math.huge, Peak = -math.huge, PeakLit = false } :: Taps.Reading)
+		local stop: (() -> ())? = nil
+		local function attach()
+			local instance = source()
+			if instance and not stop then
+				stop = taps:listen(instance, function(value)
+					reading:set(value)
+				end)
+			end
+		end
+		attach()
+		local retry = task.spawn(function()
+			while not stop do
+				task.wait(0.5)
+				attach()
+			end
+		end)
+		table.insert(innerScope, function()
+			task.cancel(retry)
+			if stop then
+				stop()
+			end
+		end)
+		return reading
+	end
+
+	-- A reading that follows a tap point that can move (a source's meter moves to its channel once adopted)
+	local function readingFollowing(innerScope: Scope, tap: Fusion.StateObject<Instance>): Fusion.Value<Taps.Reading>
+		local reading = innerScope:Value({ Rms = -math.huge, Peak = -math.huge, PeakLit = false } :: Taps.Reading)
+		local stop: (() -> ())? = nil
+		local function attach()
+			if stop then
+				stop()
+			end
+			stop = taps:listen(Fusion.peek(tap), function(value)
+				reading:set(value)
+			end)
+		end
+		attach()
+		table.insert(innerScope, innerScope:Observer(tap):onChange(attach))
+		table.insert(innerScope, function()
+			if stop then
+				stop()
+			end
+		end)
+		return reading
+	end
+
+	-- What's selected (a bus, Main, or a source's stream), which mix the Inputs view shows (nil: all buses), and what
+	-- the scribble strips' middle line shows
+	local selected = scope:Value(nil :: any)
+	local mix = scope:Value(nil :: string?)
+	local displayMode = scope:Value("Name")
+
+	local function busIndex(bus: string): number
+		return table.find(Fusion.peek(state.BusNames), bus) or 1
+	end
+
+	-- Mono or stereo per source, once measured
+	local detectedChannels: { [Instance]: Fusion.Value<string?> } = {}
+
+	-- The sources feeding the selected mix, keyed by their stream so strips survive a refresh
+	local sourceRoots = scope:Value({} :: { Instance })
+	local sourceInfo: { [Instance]: any } = {}
+	local function refreshSources()
+		local bus = Fusion.peek(mix)
+		if not bus then
+			if #Fusion.peek(sourceRoots) > 0 then
+				sourceRoots:set({})
+			end
+			return
+		end
+		local ok, list = pcall(bridge.call, bridge, "GetSources", bus)
+		if not ok then
+			warn("Orchestra desk: " .. tostring(list))
+			return
+		end
+		local roots = {}
+		for _, source in list do
+			sourceInfo[source.Root] = source
+			table.insert(roots, source.Root)
+		end
+		local current = Fusion.peek(sourceRoots)
+		local same = #current == #roots
+		if same then
+			for index, root in roots do
+				if current[index] ~= root then
+					same = false
+					break
+				end
+			end
+		end
+		if not same then
+			sourceRoots:set(roots)
+		end
+	end
+	table.insert(scope, scope:Observer(mix):onChange(refreshSources))
+	local sourceLoop = task.spawn(function()
+		while true do
+			task.wait(2)
+			refreshSources()
+		end
+	end)
+	table.insert(scope, function()
+		task.cancel(sourceLoop)
+	end)
+
+	local function faderText(decibels: number): string
+		return volume.FormatDecibels(decibels, "dB", -80)
+	end
+
+	local function masterStrip(innerScope: Scope, key: string, index: number, total: number)
+		local isMain = key == state.MainKey
+		local color = if isMain then Palette.MainColor else Palette.BusColor(index)
+		local decibels = state.FaderDecibels(key)
+		local flags = state.Flags(innerScope, key)
+		return ChannelStrip(innerScope, {
+			Scribble = {
+				Number = if isMain then "MAIN" else string.format("BUS %02d", index),
+				Name = key,
+				Line = innerScope:Computed(function(use)
+					local mode = use(displayMode)
+					if mode == "Level" then
+						return faderText(use(decibels))
+					elseif mode == "Source" then
+						return if isMain then "Master" else "MixBus:" .. key
+					end
+					return if isMain then string.format("%d buses", total) else "Bus"
+				end),
+				Destination = if isMain then "→ OUTPUT" else "→ MAIN",
+				Badges = { "ST" },
+				Color = color,
+				Changed = false,
+			},
+			Reading = readingOf(innerScope, function()
+				return state.MeterSource(key)
+			end),
+			Decibels = decibels,
+			OnFader = function(value)
+				state.SetFader(key, value)
+			end,
+			Drag = drag,
+			Muted = innerScope:Computed(function(use)
+				return use(flags).Muted
+			end),
+			Soloed = innerScope:Computed(function(use)
+				return use(flags).Soloed
+			end),
+			SoloMuted = innerScope:Computed(function(use)
+				return use(flags).SoloMuted
+			end),
+			Selected = innerScope:Computed(function(use)
+				return use(selected) == key
+			end),
+			OnMute = function()
+				state.ToggleMute(key)
+			end,
+			OnSolo = if isMain
+				then nil
+				else function()
+					state.ToggleSolo(key)
+				end,
+			OnSelect = function()
+				selected:set(if Fusion.peek(selected) == key then nil else key)
+			end,
+			FxLabel = "FX",
+			HeldBy = state.HeldBy(innerScope, key),
+			Master = true,
+			LayoutOrder = if isMain then 1000 else index,
+		})
+	end
+
+	local function sourceStrip(innerScope: Scope, root: Instance, bus: string, index: number)
+		local info = sourceInfo[root]
+		-- Unity until the source is a channel; its first fader move, mute, solo or insert makes it one
+		local decibels = state.SourceDecibels(root)
+		local flags = state.Flags(innerScope, root)
+		-- Mono or stereo: measured once it plays (see Taps.detectChannels); until then the channel's declared value,
+		-- or "—" for a source that isn't a channel yet
+		local detectedValue = detectedChannels[root]
+		if not detectedValue then
+			detectedValue = scope:Value(nil :: string?)
+			detectedChannels[root] = detectedValue
+		end
+		local detected = detectedValue :: Fusion.Value<string?>
+		if Fusion.peek(detected) == nil then
+			local stop: (() -> ())? = nil
+			local function listen()
+				stop = taps:detectChannels(root, function(result)
+					stop = nil
+					if result then
+						detected:set(result)
+					else
+						-- Not enough signal yet: try again in a moment
+						task.delay(5, function()
+							if Fusion.peek(detected) == nil and root.Parent and stop == nil then
+								listen()
+							end
+						end)
+					end
+				end)
+			end
+			listen()
+			table.insert(innerScope, function()
+				if stop then
+					stop()
+				end
+				stop = nil
+			end)
+		end
+		local channelCount = innerScope:Computed(function(use)
+			local measured = use(detected)
+			if measured then
+				return if measured == "Stereo" then "ST" else "M"
+			end
+			for _, channel in use(state.Desk).Channels do
+				if channel.Root == root then
+					return if channel.Channels == "Stereo" then "ST" else "M"
+				end
+			end
+			return "—"
+		end)
+		return ChannelStrip(innerScope, {
+			Scribble = {
+				Number = string.format("%s %02d", string.upper(string.sub(bus, 1, 2)), index),
+				Name = info.Name,
+				Line = innerScope:Computed(function(use)
+					local mode = use(displayMode)
+					if mode == "Level" then
+						return faderText(use(decibels))
+					elseif mode == "Source" then
+						return info.Asset or info.Path
+					end
+					return info.Kind .. " · " .. info.Space
+				end),
+				Destination = "→ " .. string.upper(bus),
+				Badges = innerScope:Computed(function(use)
+					return { use(channelCount), info.Space }
+				end),
+				Color = Palette.BusColor(busIndex(bus)),
+				Changed = false,
+			},
+			Reading = readingFollowing(innerScope, state.SourceTap(innerScope, root)),
+			Decibels = decibels,
+			OnFader = function(value)
+				state.SetSourceFader(root, bus, info.Name, value)
+			end,
+			Drag = drag,
+			Muted = innerScope:Computed(function(use)
+				return use(flags).Muted
+			end),
+			Soloed = innerScope:Computed(function(use)
+				return use(flags).Soloed
+			end),
+			SoloMuted = innerScope:Computed(function(use)
+				return use(flags).SoloMuted
+			end),
+			Selected = innerScope:Computed(function(use)
+				return use(selected) == root
+			end),
+			OnMute = function()
+				state.ToggleMute(root, bus, info.Name)
+			end,
+			OnSolo = function()
+				state.ToggleSolo(root, bus, info.Name)
+			end,
+			OnSelect = function()
+				selected:set(if Fusion.peek(selected) == root then nil else root)
+			end,
+			FxLabel = "FX",
+			LayoutOrder = index,
+		})
+	end
+
+	local strips = scope:Computed(function(use, innerScope: Scope): Fusion.Child
+		local names = use(state.BusNames)
+		local bus = use(mix)
+		local children = {}
+
+		if not bus then
+			for index, name in names do
+				table.insert(children, masterStrip(innerScope, name, index, #names))
+			end
+			table.insert(children, masterStrip(innerScope, state.MainKey, #names + 1, #names))
+			return children
+		end
+
+		local roots = use(sourceRoots)
+		for index, root in roots do
+			table.insert(children, sourceStrip(innerScope, root, bus, index))
+		end
+		if #roots == 0 then
+			table.insert(
+				children,
+				innerScope:New("TextLabel")({
+					Name = "Empty",
+					LayoutOrder = 1,
+					BackgroundTransparency = 1,
+					Size = UDim2.new(0, 260, 1, 0),
+					Text = "Nothing feeds "
+						.. bus
+						.. ' right now. Sources show up here when an emitter with AudioInteractionGroup "'
+						.. bus
+						.. '" plays, or a stream is wired into the bus.',
+					TextWrapped = true,
+					FontFace = Palette.Fonts.Body,
+					TextSize = 13,
+					TextColor3 = colors.TextQuiet,
+					TextXAlignment = Enum.TextXAlignment.Left,
+				})
+			)
+		end
+		table.insert(
+			children,
+			innerScope:New("Frame")({
+				Name = "Divider",
+				LayoutOrder = 999,
+				Size = UDim2.new(0, 1, 1, 0),
+				BackgroundColor3 = colors.Line,
+				BorderSizePixel = 0,
+			})
+		)
+		table.insert(children, masterStrip(innerScope, bus, busIndex(bus), #names))
+		return children
+	end)
+
+	-- Inside the selected strip: that strip on the left, its signal flow and inserts on the right. Built when the
+	-- selection changes, not on every mix change, so a drag inside it isn't interrupted
+	local inside = scope:Computed(function(use, innerScope: Scope): Fusion.Child?
+		local target = use(selected)
+		if target == nil then
+			return nil
+		end
+		local names = Fusion.peek(state.BusNames)
+		local strip, kind, name, bus, color
+		if typeof(target) == "Instance" then
+			local info = sourceInfo[target]
+			bus = Fusion.peek(mix)
+			if not info or not bus then
+				return nil
+			end
+			local index = table.find(Fusion.peek(sourceRoots), target) or 1
+			strip = sourceStrip(innerScope, target, bus, index)
+			kind, name, color = "Channel", info.Name, Palette.BusColor(busIndex(bus))
+		elseif target == state.MainKey then
+			strip = masterStrip(innerScope, target, #names + 1, #names)
+			kind, name, color = "Main", "Main", Palette.MainColor
+		else
+			strip = masterStrip(innerScope, target, busIndex(target), #names)
+			kind, name, color = "Bus", target, Palette.BusColor(busIndex(target))
+		end
+		return {
+			strip :: any,
+			InsideView(innerScope, {
+				State = state,
+				Taps = taps,
+				Drag = drag,
+				Target = target,
+				Kind = kind :: any,
+				Name = name,
+				Bus = bus,
+				Color = color,
+				OnBack = function()
+					selected:set(nil)
+				end,
+			}),
+		}
+	end)
+
+	-- A key in the header's key rows
+	local function headerKey(
+		innerScope: Scope,
+		text: string,
+		active: Fusion.StateObject<boolean>,
+		order: number,
+		onActivated: () -> (),
+		swatch: Color3?
+	)
+		return innerScope:New("TextButton")({
+			Name = text,
+			LayoutOrder = order,
+			AutoButtonColor = false,
+			AutomaticSize = Enum.AutomaticSize.X,
+			Size = UDim2.fromOffset(0, 32),
+			BackgroundColor3 = innerScope:Computed(function(use)
+				return if use(active) then colors.SelectFill else colors.Key
+			end),
+			Text = (if swatch then "    " else "") .. text,
+			FontFace = Palette.Fonts.Bold,
+			TextSize = 12,
+			TextColor3 = innerScope:Computed(function(use)
+				return if use(active) then colors.SelectText else colors.TextSoft
+			end),
+			[OnEvent("Activated")] = onActivated,
+			[Children] = Child({
+				innerScope:New("UICorner")({ CornerRadius = UDim.new(0, 5) }),
+				innerScope:New("UIPadding")({ PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }),
+				innerScope:New("UIStroke")({
+					ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+					Color = innerScope:Computed(function(use)
+						return if use(active) then colors.Select else colors.KeyBorder
+					end),
+				}),
+				if swatch
+					then innerScope:New("Frame")({
+						Name = "Swatch",
+						AnchorPoint = Vector2.new(0, 0.5),
+						Position = UDim2.fromScale(0, 0.5),
+						Size = UDim2.fromOffset(10, 10),
+						BackgroundColor3 = swatch,
+						[Children] = innerScope:New("UICorner")({ CornerRadius = UDim.new(0, 2) }),
+					}) :: any
+					else nil,
+			}),
+		})
+	end
+
+	local mixKeys = scope:Computed(function(use, innerScope: Scope): Fusion.Child
+		local names = use(state.BusNames)
+		local keys = {
+			headerKey(
+				innerScope,
+				"All buses",
+				innerScope:Computed(function(inner)
+					return inner(mix) == nil
+				end),
+				0,
+				function()
+					mix:set(nil)
+				end
+			),
+		}
+		for index, name in names do
+			table.insert(
+				keys,
+				headerKey(
+					innerScope,
+					name,
+					innerScope:Computed(function(inner)
+						return inner(mix) == name
+					end),
+					index,
+					function()
+						mix:set(name)
+					end,
+					Palette.BusColor(index)
+				)
+			)
+		end
+		return keys
+	end)
+
+	local modeKeys = {}
+	for index, mode in { "Name", "Level", "Source" } do
+		table.insert(
+			modeKeys,
+			headerKey(
+				scope,
+				mode,
+				scope:Computed(function(use)
+					return use(displayMode) == mode
+				end),
+				index,
+				function()
+					displayMode:set(mode)
+				end
+			)
+		)
+	end
+
+	scope:Hydrate(widget)({
+		[Children] = Child({
+			scope:New("Frame")({
+				Name = "Desk",
+				Size = UDim2.fromScale(1, 1),
+				BackgroundColor3 = colors.Ground,
+				BorderSizePixel = 0,
+				[Children] = Child({
+					scope:New("Frame")({
+						Name = "Header",
+						Size = UDim2.new(1, 0, 0, 48),
+						BackgroundColor3 = colors.Bar,
+						BorderSizePixel = 0,
+						[Children] = Child({
+							scope:New("UIPadding")({ PaddingLeft = UDim.new(0, 16), PaddingRight = UDim.new(0, 16) }),
+							scope:New("UIListLayout")({
+								FillDirection = Enum.FillDirection.Horizontal,
+								VerticalAlignment = Enum.VerticalAlignment.Center,
+								Padding = UDim.new(0, 6),
+								SortOrder = Enum.SortOrder.LayoutOrder,
+							}),
+							scope:New("TextLabel")({
+								Name = "Title",
+								LayoutOrder = 0,
+								BackgroundTransparency = 1,
+								Size = UDim2.fromOffset(110, 32),
+								Text = "Mix",
+								FontFace = Palette.Fonts.Bold,
+								TextSize = 11,
+								TextColor3 = colors.TextQuiet,
+								TextXAlignment = Enum.TextXAlignment.Left,
+							}),
+							scope:New("Frame")({
+								Name = "MixKeys",
+								LayoutOrder = 1,
+								BackgroundTransparency = 1,
+								AutomaticSize = Enum.AutomaticSize.X,
+								Size = UDim2.fromOffset(0, 32),
+								[Children] = Child({
+									scope:New("UIListLayout")({
+										FillDirection = Enum.FillDirection.Horizontal,
+										Padding = UDim.new(0, 6),
+										SortOrder = Enum.SortOrder.LayoutOrder,
+									}),
+									mixKeys,
+								}),
+							}),
+							scope:New("Frame")({
+								Name = "Spacer",
+								LayoutOrder = 2,
+								BackgroundTransparency = 1,
+								Size = UDim2.fromOffset(24, 32),
+							}),
+							scope:New("Frame")({
+								Name = "ModeKeys",
+								LayoutOrder = 3,
+								BackgroundTransparency = 1,
+								AutomaticSize = Enum.AutomaticSize.X,
+								Size = UDim2.fromOffset(0, 32),
+								[Children] = Child({
+									scope:New("UIListLayout")({
+										FillDirection = Enum.FillDirection.Horizontal,
+										Padding = UDim.new(0, 4),
+										SortOrder = Enum.SortOrder.LayoutOrder,
+									}),
+									modeKeys,
+								}),
+							}),
+							scope:New("TextLabel")({
+								Name = "Status",
+								LayoutOrder = 4,
+								BackgroundTransparency = 1,
+								Size = UDim2.fromOffset(220, 32),
+								Text = scope:Computed(function(use)
+									-- What the engine last refused wins for a few seconds
+									local notice = use(state.Notice)
+									if notice then
+										return "⚠ " .. notice
+									end
+									local editing = use(state.Target)
+									return if editing
+										then "Editing " .. editing .. " · live only"
+										else "Waiting for Orchestra"
+								end),
+								FontFace = Palette.Fonts.Body,
+								TextSize = 12,
+								TextColor3 = scope:Computed(function(use)
+									return if use(state.Notice) then colors.Changed else colors.TextQuiet
+								end),
+								TextXAlignment = Enum.TextXAlignment.Right,
+								TextTruncate = Enum.TextTruncate.AtEnd,
+							}),
+						}),
+					}),
+					scope:New("Frame")({
+						Name = "InsideArea",
+						Position = UDim2.fromOffset(0, 48),
+						Size = UDim2.new(1, 0, 1, -48),
+						BackgroundTransparency = 1,
+						Visible = scope:Computed(function(use)
+							return use(selected) ~= nil
+						end),
+						[Children] = Child({
+							scope:New("UIPadding")({
+								PaddingTop = UDim.new(0, 12),
+								PaddingBottom = UDim.new(0, 12),
+								PaddingLeft = UDim.new(0, 16),
+								PaddingRight = UDim.new(0, 16),
+							}),
+							scope:New("UIListLayout")({
+								FillDirection = Enum.FillDirection.Horizontal,
+								Padding = UDim.new(0, 12),
+								SortOrder = Enum.SortOrder.LayoutOrder,
+							}),
+							inside,
+						}),
+					}),
+					scope:New("ScrollingFrame")({
+						Name = "Strips",
+						Visible = scope:Computed(function(use)
+							return use(selected) == nil
+						end),
+						Position = UDim2.fromOffset(0, 48),
+						Size = UDim2.new(1, 0, 1, -48),
+						BackgroundTransparency = 1,
+						BorderSizePixel = 0,
+						CanvasSize = UDim2.new(),
+						AutomaticCanvasSize = Enum.AutomaticSize.X,
+						ScrollingDirection = Enum.ScrollingDirection.X,
+						ScrollBarThickness = 6,
+						[Children] = Child({
+							scope:New("UIPadding")({
+								PaddingTop = UDim.new(0, 12),
+								PaddingBottom = UDim.new(0, 12),
+								PaddingLeft = UDim.new(0, 16),
+								PaddingRight = UDim.new(0, 16),
+							}),
+							scope:New("UIListLayout")({
+								FillDirection = Enum.FillDirection.Horizontal,
+								Padding = UDim.new(0, 10),
+								SortOrder = Enum.SortOrder.LayoutOrder,
+							}),
+							strips,
+						}),
+					}),
+
+					-- The drag layer, on top of everything while a fader is dragged
+					scope:New("TextButton")({
+						Name = "DragLayer",
+						Size = UDim2.fromScale(1, 1),
+						BackgroundTransparency = 1,
+						Text = "",
+						AutoButtonColor = false,
+						ZIndex = 100,
+						Visible = dragging,
+						[OnEvent("InputEnded")] = function(input: InputObject)
+							if input.UserInputType == Enum.UserInputType.MouseButton1 then
+								stopDrag()
+							end
+						end,
+						[OnEvent("MouseButton1Up")] = stopDrag,
+					}),
+				}),
+			}),
+		}),
+	})
+
+	-- Drives the desk the way its controls do, for testing without clicking
+	table.insert(
+		scope,
+		TestHooks("Desk", {
+			SetFader = function(key: string, decibels: number)
+				state.SetFader(key, decibels)
+				return true
+			end,
+			Fader = function(key: string)
+				return Fusion.peek(state.FaderDecibels(key))
+			end,
+			Mute = function(target: any)
+				local bus = Fusion.peek(mix)
+				local info = typeof(target) == "Instance" and sourceInfo[target]
+				state.ToggleMute(target, bus, info and info.Name)
+				return Fusion.peek(state.Desk)
+			end,
+			Solo = function(target: any)
+				local bus = Fusion.peek(mix)
+				local info = typeof(target) == "Instance" and sourceInfo[target]
+				state.ToggleSolo(target, bus, info and info.Name)
+				return Fusion.peek(state.Desk)
+			end,
+			-- A source on the current mix, by name: moves its fader as a drag would
+			SetSourceFader = function(name: string, decibels: number)
+				for _, root in Fusion.peek(sourceRoots) do
+					if sourceInfo[root].Name == name then
+						state.SetSourceFader(root, Fusion.peek(mix) :: string, name, decibels)
+						return true
+					end
+				end
+				error("No source " .. name, 0)
+			end,
+			Channels = function(name: string)
+				for root, value in detectedChannels do
+					local info = sourceInfo[root]
+					if info and info.Name == name then
+						return Fusion.peek(value)
+					end
+				end
+				return nil
+			end,
+			SourceRoot = function(name: string)
+				for _, root in Fusion.peek(sourceRoots) do
+					if sourceInfo[root].Name == name then
+						return root
+					end
+				end
+				return nil
+			end,
+			-- Opens a strip's Inside view: a bus name, "Main", or a source on the current mix by name
+			Select = function(name: string?)
+				if name == nil then
+					selected:set(nil)
+					return true
+				end
+				for _, root in Fusion.peek(sourceRoots) do
+					if sourceInfo[root].Name == name then
+						selected:set(root)
+						return true
+					end
+				end
+				selected:set(name)
+				return true
+			end,
+			Inserts = function()
+				local target = Fusion.peek(selected)
+				local list = {}
+				for _, insert in Fusion.peek(state.InsertsOf(scope, target)) do
+					table.insert(list, insert.Id .. ":" .. insert.Effect)
+				end
+				return list
+			end,
+			AddInsert = function(effect: string)
+				local target = Fusion.peek(selected)
+				local existing = {}
+				for _, insert in Fusion.peek(state.InsertsOf(scope, target)) do
+					table.insert(existing, insert.Id)
+				end
+				local info = typeof(target) == "Instance" and sourceInfo[target]
+				return state.AddInsert(target, effect, existing, Fusion.peek(mix), info and info.Name)
+			end,
+			SetInsertProp = function(id: string, prop: string, value: any)
+				state.SetInsertProp(Fusion.peek(selected), id, prop, value)
+				return true
+			end,
+			RemoveInsert = function(id: string)
+				state.RemoveInsert(Fusion.peek(selected), id)
+				return true
+			end,
+			Mix = function(bus: string?)
+				mix:set(bus)
+				task.wait()
+				local names = {}
+				for _, root in Fusion.peek(sourceRoots) do
+					local info = sourceInfo[root]
+					table.insert(names, info.Name .. " (" .. info.Kind .. ", " .. info.Space .. ")")
+				end
+				return names
+			end,
+			Open = function()
+				widget.Enabled = true
+				return true
+			end,
+		})
+	)
+
+	-- The strip row, whose scrolling pauses while the mouse is over a fader
+	scroller = widget:FindFirstChild("Strips", true) :: ScrollingFrame?
+
+	if plugin:GetSetting(OPEN_SETTING) == true then
+		widget.Enabled = true
+	end
+	button:SetActive(widget.Enabled)
+
+	return function()
+		Fusion.doCleanup(scope)
+	end
+end
+
+return Desk

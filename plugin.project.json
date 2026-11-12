@@ -1,0 +1,22 @@
+{
+	"name": "OrchestraPlugin",
+	"globIgnorePaths": ["**/*.spec.luau", "**/jest.config.luau"],
+	"tree": {
+		"$path": "src/Plugin",
+		"Orchestra": {
+			"$path": "src/Orchestra"
+		},
+		"DevPackages": {
+			"$className": "Folder",
+			"Fusion": {
+				"$path": "DevPackages/Fusion.lua"
+			},
+			"_Index": {
+				"$className": "Folder",
+				"elttob_fusion@0.3.0": {
+					"$path": "DevPackages/_Index/elttob_fusion@0.3.0"
+				}
+			}
+		}
+	}
+}
