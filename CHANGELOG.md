@@ -17,6 +17,7 @@ Groundwork for the Studio plugin's live mixing: edit a preset while the game run
 - **Sources and channels**: `Orchestra:GetSources(bus)` finds the streams feeding a bus (through emitters with that `AudioInteractionGroup`, or wired straight into the bus). `Orchestra:AdoptSource(root, { Bus })` makes one a `Channel`: an insert chain, a fader and a mute stage spliced in after its stream, leaving the rest of the game's graph as it was. `Orchestra.Channels`.
 - **Mute and solo**: `Orchestra:SetMuted(target, on)` and `Orchestra:SetSoloed(target, on)` for buses, Main and channels. Live desk controls; presets never set them.
 - **Utilities** for the plugin's desk: `Utility/metering` (0 dB = -18 dBFS, Pk at -3 dBFS), `Utility/faderLaw`, `Utility/eqResponse` (an approximate AudioEqualizer response), `Utility/channelCount` (mono or stereo, by measuring).
+- **Bypass on effects**: every effect component has `SetBypass(on)` and `IsBypassed()`, using the instance's own `Bypass` property. The effect keeps its place in the chain, its wires and its settings.
 - **Bridge**: `GetSources`, `GetDesk`, `Adopt`, `SetChannelVolume`, `SetMuted`, `SetSoloed`, `AddChannelInsert`, `SetChannelInsertProp`, `RemoveChannelInsert`.
 
 ### Changed

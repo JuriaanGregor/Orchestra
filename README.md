@@ -47,7 +47,10 @@ Add effects to a bus, or to the whole mix, through its insert chain. Player volu
 
 ```lua
 local chain = Orchestra.Inserts.Music
-chain:Add(Orchestra.Effects.new(Enums.Effect.Equalizer, chain.Instance, { Name = "Tone" }))
+local tone = chain:Add(Orchestra.Effects.new(Enums.Effect.Equalizer, chain.Instance, { Name = "Tone" }))
+
+-- Take it out of the signal for a moment: it keeps its place and settings
+tone:SetBypass(true)
 
 Orchestra.MainInserts:Add(Orchestra.Transforms.new(Enums.Transform.Limiter, Orchestra.MainInserts.Instance))
 

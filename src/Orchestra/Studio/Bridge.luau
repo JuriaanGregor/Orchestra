@@ -383,9 +383,14 @@ end
 
 function Bridge:_SetChannelInsertProp(root: any, id: any, prop: any, value: any)
 	local channel = self._engine.Channels:Get(root) or error("Not a channel", 0)
-	local instance = findInsert(channel, id).Instance
+	local insert = findInsert(channel, id)
+	local instance = insert.Instance
 	local ok, problem = pcall(function()
-		(instance :: any)[prop] = value
+		if prop == "Bypass" and insert.SetBypass then
+			insert:SetBypass(value)
+		else
+			(instance :: any)[prop] = value
+		end
 	end)
 	if not ok then
 		error(string.format("Can't set %s.%s: %s", instance.ClassName, tostring(prop), tostring(problem)), 0)
