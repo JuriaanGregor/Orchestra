@@ -34,7 +34,8 @@ local Colors = table.freeze({
 	Solo = Color3.fromHex("#F5C542"),
 	SoloText = Color3.fromHex("#1A1A1A"),
 	Changed = Color3.fromHex("#F2A93B"),
-	In = Color3.fromHex("#2E9E5B"),
+	-- A bypassed insert: its Bypass key, and its border in the signal path (the same red as Mute)
+	Bypass = Color3.fromHex("#C93A3F"),
 
 	MeterNormal = Color3.fromHex("#3FCF7A"),
 	MeterWarn = Color3.fromHex("#F5C542"),

@@ -53,10 +53,13 @@ local function key(
 		Order: number?,
 		Width: number?,
 		Danger: boolean?,
+		-- A red border, over the selection's: the insert is bypassed
+		Alert: Fusion.UsedAs<boolean>?,
 	}
 )
 	local colors = Palette.Colors
 	local active = props.Active or false
+	local alert = props.Alert or false
 	return scope:New("TextButton")({
 		Name = text,
 		LayoutOrder = props.Order,
@@ -82,7 +85,13 @@ local function key(
 			scope:New("UIStroke")({
 				ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 				Color = scope:Computed(function(use)
+					if use(alert) then
+						return colors.Bypass
+					end
 					return if use(active) then colors.Select else colors.KeyBorder
+				end),
+				Thickness = scope:Computed(function(use)
+					return if use(alert) then 2 else 1
 				end),
 			}),
 		}),
@@ -191,6 +200,27 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 		use(insertKey)
 		local children = {}
 		local order = 0
+
+		-- Each insert's live Bypass, read every frame: a bypass from the desk, a preset or the game's code all show
+		local bypassedOf: { [string]: Fusion.Value<boolean> } = {}
+		local instances: { [string]: Instance } = {}
+		for _, insert in peek(inserts) do
+			bypassedOf[insert.Id] = innerScope:Value(false)
+			instances[insert.Id] = insert.Instance
+		end
+		table.insert(
+			innerScope,
+			RunService.Heartbeat:Connect(function()
+				for id, value in bypassedOf do
+					local instance = instances[id]
+					local ok, bypassed = pcall(function()
+						return (instance :: any).Bypass == true
+					end)
+					value:set(ok and bypassed)
+				end
+			end)
+		)
+
 		local function arrow()
 			order += 1
 			table.insert(children, label(innerScope, "›", { Order = order, Color = colors.TextDim, Size = 14 }))
@@ -213,6 +243,7 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 						selectedInsert:set(id)
 					end,
 					Order = order,
+					Alert = bypassedOf[id],
 				})
 			)
 			arrow()
@@ -309,28 +340,38 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 						Order = 2,
 					}
 				),
+				-- Bypass: a key of its own, like the strip's Mute: grey when the insert is in, red when bypassed
 				innerScope:New("TextButton")({
-					Name = "In",
+					Name = "Bypass",
 					LayoutOrder = 3,
 					AutoButtonColor = false,
 					Size = UDim2.fromOffset(84, 28),
 					BackgroundColor3 = innerScope:Computed(function(use)
-						return if use(bypassed) then colors.Solo else colors.In
+						return if use(bypassed) then colors.Bypass else colors.Key
 					end),
-					Text = innerScope:Computed(function(use)
-						return if use(bypassed) then "Bypassed" else "In"
-					end),
+					Text = "Bypass",
 					FontFace = Palette.Fonts.Bold,
-					TextSize = 12,
+					TextSize = 13,
 					TextColor3 = innerScope:Computed(function(use)
-						return if use(bypassed) then colors.SoloText else Color3.new(1, 1, 1)
+						if bypassHeld then
+							return colors.TextDim
+						end
+						return if use(bypassed) then Color3.new(1, 1, 1) else colors.TextSoft
 					end),
 					[OnEvent("Activated")] = function()
 						if not bypassHeld then
 							setHeld("Bypass", not peek(bypassed))
 						end
 					end,
-					[Children] = innerScope:New("UICorner")({ CornerRadius = UDim.new(0, 5) }),
+					[Children] = Child({
+						innerScope:New("UICorner")({ CornerRadius = UDim.new(0, 5) }),
+						innerScope:New("UIStroke")({
+							ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+							Color = innerScope:Computed(function(use)
+								return if use(bypassed) then colors.Bypass else colors.KeyBorder
+							end),
+						}),
+					}),
 				}),
 				if heldBy
 					then label(innerScope, "From " .. heldBy .. ", a later layer: change it there", {
@@ -347,6 +388,8 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 			}),
 		})
 
+		-- TODO: the other effects are a plain list of sliders for now. Each one still needs its own look, the way the
+		-- Equalizer has its band-coloured graph and band cards.
 		if instance.ClassName ~= "AudioEqualizer" then
 			local rows: { any } = { header }
 			for index, param in Params.ForInstance(instance) do
