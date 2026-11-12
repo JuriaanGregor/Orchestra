@@ -26,6 +26,12 @@ type Scope = Fusion.Scope<typeof(Fusion)>
 
 local OPEN_SETTING = "Orchestra_DeskOpen"
 
+-- Strips sit this far apart; paging moves by whole strips
+local STRIP_GAP = 10
+local STRIP_STEP = Palette.StripWidth + STRIP_GAP
+-- The left panel's width
+local PANEL_WIDTH = 132
+
 local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 	local scope = Fusion.scoped(Fusion)
 	local colors = Palette.Colors
@@ -404,7 +410,8 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 		})
 	end
 
-	local strips = scope:Computed(function(use, innerScope: Scope): Fusion.Child
+	-- The strips that scroll: the sources in a mix, or every bus under "All buses"
+	local scrolledStrips = scope:Computed(function(use, innerScope: Scope): Fusion.Child
 		local names = use(state.BusNames)
 		local bus = use(mix)
 		local children = {}
@@ -413,7 +420,6 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 			for index, name in names do
 				table.insert(children, masterStrip(innerScope, name, index, #names))
 			end
-			table.insert(children, masterStrip(innerScope, state.MainKey, #names + 1, #names))
 			return children
 		end
 
@@ -442,19 +448,65 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 				})
 			)
 		end
-		table.insert(
-			children,
-			innerScope:New("Frame")({
-				Name = "Divider",
-				LayoutOrder = 999,
-				Size = UDim2.new(0, 1, 1, 0),
-				BackgroundColor3 = colors.Line,
-				BorderSizePixel = 0,
-			})
-		)
-		table.insert(children, masterStrip(innerScope, bus, busIndex(bus), #names))
 		return children
 	end)
+
+	-- The strips pinned on the right, always in view: the selected bus's master (in a mix), then Main
+	local pinnedStrips = scope:Computed(function(use, innerScope: Scope): Fusion.Child
+		local names = use(state.BusNames)
+		local bus = use(mix)
+		local children = {}
+		if bus then
+			table.insert(children, masterStrip(innerScope, bus, busIndex(bus), #names))
+		end
+		table.insert(children, masterStrip(innerScope, state.MainKey, #names + 1, #names))
+		return children
+	end)
+	local pinnedWidth = scope:Computed(function(use): number
+		local count = if use(mix) then 2 else 1
+		return count * Palette.StripWidth + (count - 1) * STRIP_GAP
+	end)
+
+	-- How many strips the scrolling area holds, for the left panel
+	local entryCount = scope:Computed(function(use): number
+		return if use(mix) then #use(sourceRoots) else #use(state.BusNames)
+	end)
+
+	-- Where the scrolling area is, and how wide, so the left panel can say what's on screen and page through it
+	local canvasPosition = scope:Value(Vector2.zero)
+	local viewSize = scope:Value(Vector2.zero)
+	local paging = scope:Computed(function(use)
+		local count = use(entryCount)
+		local visible = math.max(1, math.floor((use(viewSize).X + STRIP_GAP) / STRIP_STEP))
+		local first = math.clamp(math.floor(use(canvasPosition).X / STRIP_STEP + 0.5) + 1, 1, math.max(count, 1))
+		local last = math.min(count, first + visible - 1)
+		local pages = math.max(1, math.ceil(count / visible))
+		-- The last screen shows the last strips in full, so it can start mid-page: it's still the last page
+		local page = if last >= count then pages else math.clamp(math.floor((first - 1) / visible) + 1, 1, pages)
+		return { Count = count, Visible = visible, First = first, Last = last, Page = page, Pages = pages }
+	end)
+
+	-- Scrolls so `first` is the leftmost strip, snapped to strip edges
+	local function showFrom(first: number)
+		local strips = scroller
+		if not strips then
+			return
+		end
+		local maxScroll = math.max(0, strips.AbsoluteCanvasSize.X - strips.AbsoluteWindowSize.X)
+		strips.CanvasPosition = Vector2.new(math.clamp((first - 1) * STRIP_STEP, 0, maxScroll), 0)
+	end
+	local function turnPage(direction: number)
+		local current = Fusion.peek(paging)
+		local first = current.First + direction * current.Visible
+		showFrom(math.clamp(first, 1, math.max(1, current.Count - current.Visible + 1)))
+	end
+	-- A new mix starts on its first page
+	table.insert(
+		scope,
+		scope:Observer(mix):onChange(function()
+			showFrom(1)
+		end)
+	)
 
 	-- Inside the selected strip: that strip on the left, its signal flow and inserts on the right. Built when the
 	-- selection changes, not on every mix change, so a drag inside it isn't interrupted
@@ -543,6 +595,156 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 						[Children] = innerScope:New("UICorner")({ CornerRadius = UDim.new(0, 2) }),
 					}) :: any
 					else nil,
+			}),
+		})
+	end
+
+	-- The left panel: the mix, how many strips it has, which are on screen, and keys to page through them
+	local function bankPanel(innerScope: Scope)
+		local function pageKey(text: string, direction: number, enabled: Fusion.StateObject<boolean>, order: number)
+			return innerScope:New("TextButton")({
+				Name = if direction < 0 then "Previous" else "Next",
+				LayoutOrder = order,
+				AutoButtonColor = false,
+				Size = UDim2.new(0.5, -3, 0, 36),
+				BackgroundColor3 = colors.Key,
+				Text = text,
+				FontFace = Palette.Fonts.Bold,
+				TextSize = 16,
+				TextColor3 = innerScope:Computed(function(use)
+					return if use(enabled) then colors.Text else colors.TextDim
+				end),
+				[OnEvent("Activated")] = function()
+					if Fusion.peek(enabled) then
+						turnPage(direction)
+					end
+				end,
+				[Children] = Child({
+					innerScope:New("UICorner")({ CornerRadius = UDim.new(0, 5) }),
+					innerScope:New("UIStroke")({
+						ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+						Color = colors.KeyBorder,
+						Transparency = innerScope:Computed(function(use)
+							return if use(enabled) then 0 else 0.6
+						end),
+					}),
+				}),
+			})
+		end
+
+		local function line(text: Fusion.UsedAs<string>, size: number, font: Font, color: Color3, order: number)
+			return innerScope:New("TextLabel")({
+				LayoutOrder = order,
+				BackgroundTransparency = 1,
+				Size = UDim2.new(1, 0, 0, size + 6),
+				Text = text,
+				FontFace = font,
+				TextSize = size,
+				TextColor3 = color,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+			})
+		end
+
+		local noun = innerScope:Computed(function(use)
+			local count = use(entryCount)
+			if use(mix) then
+				return if count == 1 then "source" else "sources"
+			end
+			return if count == 1 then "bus" else "buses"
+		end)
+
+		return innerScope:New("Frame")({
+			Name = "Bank",
+			Size = UDim2.new(0, PANEL_WIDTH, 1, 0),
+			BackgroundColor3 = colors.Bar,
+			[Children] = Child({
+				innerScope:New("UICorner")({ CornerRadius = UDim.new(0, 8) }),
+				innerScope:New("UIStroke")({ Color = colors.Line }),
+				innerScope:New("UIPadding")({
+					PaddingTop = UDim.new(0, 12),
+					PaddingBottom = UDim.new(0, 12),
+					PaddingLeft = UDim.new(0, 12),
+					PaddingRight = UDim.new(0, 12),
+				}),
+				innerScope:New("UIListLayout")({ Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }),
+
+				line("MIX", 11, Palette.Fonts.Bold, colors.TextQuiet, 1),
+				line(
+					innerScope:Computed(function(use)
+						return use(mix) or "All buses"
+					end),
+					15,
+					Palette.Fonts.Bold,
+					colors.Text,
+					2
+				),
+				innerScope:New("Frame")({ LayoutOrder = 3, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 6) }),
+				line(
+					innerScope:Computed(function(use)
+						return tostring(use(entryCount))
+					end),
+					34,
+					Palette.Fonts.Bold,
+					colors.Text,
+					4
+				),
+				line(noun, 13, Palette.Fonts.Body, colors.TextSoft, 5),
+				innerScope:New("Frame")({ LayoutOrder = 6, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 10) }),
+				line(
+					innerScope:Computed(function(use)
+						local current = use(paging)
+						if current.Count == 0 then
+							return "Nothing to show"
+						end
+						return string.format("Showing %d–%d", current.First, current.Last)
+					end),
+					12,
+					Palette.Fonts.Mono,
+					colors.TextSoft,
+					7
+				),
+				line(
+					innerScope:Computed(function(use)
+						local current = use(paging)
+						return string.format("Page %d of %d", current.Page, current.Pages)
+					end),
+					12,
+					Palette.Fonts.Mono,
+					colors.TextQuiet,
+					8
+				),
+				innerScope:New("Frame")({ LayoutOrder = 9, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 6) }),
+				innerScope:New("Frame")({
+					Name = "PageKeys",
+					LayoutOrder = 10,
+					BackgroundTransparency = 1,
+					Size = UDim2.new(1, 0, 0, 36),
+					[Children] = Child({
+						innerScope:New("UIListLayout")({
+							FillDirection = Enum.FillDirection.Horizontal,
+							Padding = UDim.new(0, 6),
+							SortOrder = Enum.SortOrder.LayoutOrder,
+						}),
+						pageKey(
+							"‹",
+							-1,
+							innerScope:Computed(function(use)
+								return use(paging).First > 1
+							end),
+							1
+						),
+						pageKey(
+							"›",
+							1,
+							innerScope:Computed(function(use)
+								local current = use(paging)
+								return current.Last < current.Count
+							end),
+							2
+						),
+					}),
+				}),
 			}),
 		})
 	end
@@ -717,19 +919,14 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 							inside,
 						}),
 					}),
-					scope:New("ScrollingFrame")({
-						Name = "Strips",
+					scope:New("Frame")({
+						Name = "Body",
 						Visible = scope:Computed(function(use)
 							return use(selected) == nil
 						end),
 						Position = UDim2.fromOffset(0, 48),
 						Size = UDim2.new(1, 0, 1, -48),
 						BackgroundTransparency = 1,
-						BorderSizePixel = 0,
-						CanvasSize = UDim2.new(),
-						AutomaticCanvasSize = Enum.AutomaticSize.X,
-						ScrollingDirection = Enum.ScrollingDirection.X,
-						ScrollBarThickness = 6,
 						[Children] = Child({
 							scope:New("UIPadding")({
 								PaddingTop = UDim.new(0, 12),
@@ -737,12 +934,68 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 								PaddingLeft = UDim.new(0, 16),
 								PaddingRight = UDim.new(0, 16),
 							}),
-							scope:New("UIListLayout")({
-								FillDirection = Enum.FillDirection.Horizontal,
-								Padding = UDim.new(0, 10),
-								SortOrder = Enum.SortOrder.LayoutOrder,
+
+							-- What's in this mix, what's on screen, and page keys
+							bankPanel(scope),
+
+							scope:New("ScrollingFrame")({
+								Name = "Strips",
+								Position = UDim2.fromOffset(PANEL_WIDTH + 12, 0),
+								Size = scope:Computed(function(use)
+									return UDim2.new(1, -(PANEL_WIDTH + 12 + use(pinnedWidth) + 13), 1, 0)
+								end),
+								BackgroundTransparency = 1,
+								BorderSizePixel = 0,
+								CanvasSize = UDim2.new(),
+								AutomaticCanvasSize = Enum.AutomaticSize.X,
+								ScrollingDirection = Enum.ScrollingDirection.X,
+								ScrollBarThickness = 6,
+								ScrollBarImageColor3 = colors.KeyBorder,
+								[Fusion.Out("CanvasPosition")] = canvasPosition,
+								-- AbsoluteSize, not AbsoluteWindowSize: only AbsoluteSize reports its changes
+								[Fusion.Out("AbsoluteSize")] = viewSize,
+								[Children] = Child({
+									scope:New("UIListLayout")({
+										FillDirection = Enum.FillDirection.Horizontal,
+										Padding = UDim.new(0, STRIP_GAP),
+										SortOrder = Enum.SortOrder.LayoutOrder,
+									}),
+									scrolledStrips,
+								}),
 							}),
-							strips,
+
+							-- Pinned on the right: the bus master in a mix, and Main, always
+							scope:New("Frame")({
+								Name = "Pinned",
+								AnchorPoint = Vector2.new(1, 0),
+								Position = UDim2.fromScale(1, 0),
+								Size = scope:Computed(function(use)
+									return UDim2.new(0, use(pinnedWidth) + 13, 1, 0)
+								end),
+								BackgroundTransparency = 1,
+								[Children] = Child({
+									scope:New("Frame")({
+										Name = "Divider",
+										Size = UDim2.new(0, 1, 1, -6),
+										BackgroundColor3 = colors.Line,
+										BorderSizePixel = 0,
+									}),
+									scope:New("Frame")({
+										Name = "Masters",
+										Position = UDim2.fromOffset(13, 0),
+										Size = UDim2.new(1, -13, 1, 0),
+										BackgroundTransparency = 1,
+										[Children] = Child({
+											scope:New("UIListLayout")({
+												FillDirection = Enum.FillDirection.Horizontal,
+												Padding = UDim.new(0, STRIP_GAP),
+												SortOrder = Enum.SortOrder.LayoutOrder,
+											}),
+											pinnedStrips,
+										}),
+									}),
+								}),
+							}),
 						}),
 					}),
 
@@ -856,6 +1109,14 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 			RemoveInsert = function(id: string)
 				state.RemoveInsert(Fusion.peek(selected), id)
 				return true
+			end,
+			Paging = function()
+				return Fusion.peek(paging)
+			end,
+			TurnPage = function(direction: number)
+				turnPage(direction)
+				task.wait()
+				return Fusion.peek(paging)
 			end,
 			Mix = function(bus: string?)
 				mix:set(bus)
