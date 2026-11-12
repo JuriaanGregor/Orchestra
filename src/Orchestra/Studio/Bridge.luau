@@ -15,6 +15,13 @@
 
 	Commands:
 	- GetState()
+	- GetSources(bus): the streams feeding a bus, see Orchestra:GetSources
+	- GetDesk(): mute, solo and silence per bus and channel, and every channel's fader and output
+	- Adopt(root, bus, name?), SetChannelVolume(root, bus, name, volume): a source's stream is adopted as a channel on
+	  its first use
+	- SetMuted(target, on, bus?, name?), SetSoloed(target, on, bus?, name?): target is a bus, "Main" or a stream
+	- AddChannelInsert(root, bus, name, id, effectName, after?), SetChannelInsertProp(root, id, prop, value),
+	  RemoveChannelInsert(root, id): a channel's own inserts; live only
 	- SetPlatform(platform), SetOutputProfile(name?), SetDevicePreset(device, name?)
 	- Push(name, priority?), Pop(name): Pop only pops what the bridge pushed
 	- GetDefinition(name)
@@ -37,6 +44,23 @@ local DEVICES = { "Mobile", "Desktop", "Console" }
 
 ---------------------------------------------------------------------
 -- Plain data
+
+-- An instance's names from below `game` down, for finding the same module in another DataModel. A list, not
+-- GetFullName: names can contain dots
+local function pathOf(instance: Instance?): { string }?
+	if not instance then
+		return nil
+	end
+
+	local path = {}
+	local current: Instance? = instance
+	while current and current ~= game do
+		table.insert(path, 1, current.Name)
+		current = current.Parent
+	end
+
+	return if current == game then path else nil
+end
 
 local function effectName(effect: any): string
 	return effect.Name
@@ -181,6 +205,9 @@ function Bridge.new(engine: any)
 	self._trove:Connect(engine.Presets.Changed, function()
 		changed:Fire()
 	end)
+	self._trove:Connect(engine.Channels.Changed, function()
+		changed:Fire()
+	end)
 
 	return self
 end
@@ -226,7 +253,8 @@ function Bridge:_GetState()
 		local source = presets:GetSource(name)
 		table.insert(list, {
 			Name = name,
-			Source = if source then source:GetFullName() else nil,
+			-- The ModuleScript it was registered from, as names from below `game`; nil for an inline preset
+			Source = pathOf(source),
 			Definition = plainDefinition(presets:GetDefinition(name)),
 		})
 	end
@@ -245,11 +273,135 @@ function Bridge:_GetState()
 		Snapshots = presets:GetSnapshots(),
 		Buses = engine:GetBusNames(),
 		Devices = devices,
-		DevicesSource = if devicesSource then devicesSource:GetFullName() else nil,
+		DevicesSource = pathOf(devicesSource),
 		Presets = list,
 		Mix = plainResolved(presets:GetResolved()),
 		Session = if session then { Target = session.Target, Dirty = session.Dirty } else nil,
 	}
+end
+
+-- The sources feeding a bus, for the desk's Inputs view. Root and emitters pass as instance references, so the
+-- plugin can meter and adopt them
+function Bridge:_GetSources(bus: any)
+	local sources = {}
+	for _, source in self._engine:GetSources(bus) do
+		local root = source.Root
+		local asset = nil
+		if root:IsA("AudioPlayer") then
+			asset = (root :: AudioPlayer).Asset
+		end
+		local channel = self._engine.Channels:Get(root)
+		table.insert(sources, {
+			Root = root,
+			Name = source.Name,
+			Kind = source.Kind,
+			Space = source.Space,
+			Emitters = source.Emitters,
+			Asset = asset,
+			Path = root:GetFullName(),
+			-- Set once the source is a channel: its fader, and where its signal leaves (for the meter)
+			Adopted = channel ~= nil,
+			Channels = channel and channel.Channels,
+			Fader = channel and channel.Fader.Instance,
+			Out = channel and channel.Out,
+		})
+	end
+	return sources
+end
+
+-- A source's channel, adopting the source on its first use: a fader move, a mute or solo, or an insert
+function Bridge:_channel(root: any, bus: any, name: any): any
+	if typeof(root) ~= "Instance" then
+		error("Expected a source's stream (an Instance)", 0)
+	end
+	local channels = self._engine.Channels
+	return channels:Get(root) or channels:Adopt(root, { Bus = bus, Name = name })
+end
+
+function Bridge:_Adopt(root: any, bus: any, name: any)
+	self:_channel(root, bus, name)
+	return true
+end
+
+function Bridge:_SetChannelVolume(root: any, bus: any, name: any, linear: any)
+	local channel = self:_channel(root, bus, name)
+	channel.Fader:Set(math.clamp(linear, 0, 3))
+end
+
+-- `target` is a bus name, "Main", or a source's stream; a stream is adopted first
+function Bridge:_SetMuted(target: any, muted: any, bus: any, name: any)
+	if typeof(target) == "Instance" then
+		self:_channel(target, bus, name)
+	end
+	self._engine:SetMuted(target, muted == true)
+end
+
+function Bridge:_SetSoloed(target: any, soloed: any, bus: any, name: any)
+	if typeof(target) == "Instance" then
+		self:_channel(target, bus, name)
+	end
+	self._engine:SetSoloed(target, soloed == true)
+end
+
+-- A channel's insert by Id
+local function findInsert(channel: any, id: any): any
+	for _, insert in channel.Inserts:GetInserts() do
+		if insert.Instance.Name == id then
+			return insert
+		end
+	end
+	error(string.format("Channel %s has no insert '%s'", channel.Name, tostring(id)), 0)
+end
+
+-- Adds an effect or transform to a source's channel (adopting the source first), after the insert `after` or at the end
+function Bridge:_AddChannelInsert(root: any, bus: any, name: any, id: any, effect: any, after: any)
+	local channel = self:_channel(root, bus, name)
+	if typeof(id) ~= "string" or id == "" then
+		error("An insert needs an Id", 0)
+	end
+	for _, insert in channel.Inserts:GetInserts() do
+		if insert.Instance.Name == id then
+			error(string.format("Channel %s already has an insert '%s'", channel.Name, id), 0)
+		end
+	end
+
+	local item = effectFromName(effect)
+	local factory = if Enums.Effect:BelongsTo(item) then self._engine.Effects else self._engine.Transforms
+	local component = factory.new(item, channel.Inserts.Instance, { Name = id })
+
+	local index = nil
+	if after then
+		for position, insert in channel.Inserts:GetInserts() do
+			if insert.Instance.Name == after then
+				index = position + 1
+			end
+		end
+	end
+	channel.Inserts:Add(component, index)
+	self._engine.Channels._changedEvent:Fire()
+end
+
+function Bridge:_SetChannelInsertProp(root: any, id: any, prop: any, value: any)
+	local channel = self._engine.Channels:Get(root) or error("Not a channel", 0)
+	local instance = findInsert(channel, id).Instance
+	local ok, problem = pcall(function()
+		(instance :: any)[prop] = value
+	end)
+	if not ok then
+		error(string.format("Can't set %s.%s: %s", instance.ClassName, tostring(prop), tostring(problem)), 0)
+	end
+end
+
+function Bridge:_RemoveChannelInsert(root: any, id: any)
+	local channel = self._engine.Channels:Get(root) or error("Not a channel", 0)
+	local insert = findInsert(channel, id)
+	channel.Inserts:Remove(insert)
+	insert:Destroy()
+	self._engine.Channels._changedEvent:Fire()
+end
+
+function Bridge:_GetDesk()
+	return self._engine.Channels:GetState()
 end
 
 function Bridge:_SetPlatform(platform: any)

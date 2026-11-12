@@ -3,7 +3,7 @@
 **Orchestra** is a Roblox audio framework written in Luau. It wraps Roblox's Audio API instances (`AudioPlayer`, `AudioFader`, `AudioEmitter`, `Wire`, ...) in components you wire together, like a DAW or a mixing desk. On the client it builds a mixer for you: one bus per sound category (`SFX`, `Music`, `UI`, ...), feeding into a Master fader. Every bus, and the Main layer before Master, has an insert chain for effects:
 
 ```
-Listener:<bus> -> Inserts:<bus> -> MixBus:<bus> -> Trim:<bus> -> Inserts:Main -> Master -> MainOut
+Listener:<bus> -> Inserts:<bus> -> MixBus:<bus> -> Trim:<bus> -> Mute:<bus> -> Inserts:Main -> Master -> Mute:Main -> MainOut
 ```
 
 > **Status:** early development (`v0.1.0`). The API may still change.

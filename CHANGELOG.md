@@ -14,8 +14,14 @@ Groundwork for the Studio plugin's live mixing: edit a preset while the game run
 - **Preset serializer** (`Studio/serialize`): writes a definition as preset module source, keeping the module's comments, and tells whether an existing module is plain data. `Studio/codec` makes definitions safe for plugin settings (JSON).
 - **Studio bridge**: in Studio, `Orchestra:Start` adds `OrchestraBridge` and `OrchestraBridgeChanged` to `SoundService.Mixes`, so the plugin can drive the live mix.
 
+- **Sources and channels**: `Orchestra:GetSources(bus)` finds the streams feeding a bus (through emitters with that `AudioInteractionGroup`, or wired straight into the bus). `Orchestra:AdoptSource(root, { Bus })` makes one a `Channel`: an insert chain, a fader and a mute stage spliced in after its stream, leaving the rest of the game's graph as it was. `Orchestra.Channels`.
+- **Mute and solo**: `Orchestra:SetMuted(target, on)` and `Orchestra:SetSoloed(target, on)` for buses, Main and channels. Live desk controls; presets never set them.
+- **Utilities** for the plugin's desk: `Utility/metering` (0 dB = -18 dBFS, Pk at -3 dBFS), `Utility/faderLaw`, `Utility/eqResponse` (an approximate AudioEqualizer response), `Utility/channelCount` (mono or stereo, by measuring).
+- **Bridge**: `GetSources`, `GetDesk`, `Adopt`, `SetChannelVolume`, `SetMuted`, `SetSoloed`, `AddChannelInsert`, `SetChannelInsertProp`, `RemoveChannelInsert`.
+
 ### Changed
 
+- Each bus has a `Mute:<bus>` fader after its trim, and Master feeds `Mute:Main` before MainOut: the desk's mute and solo stages.
 - `Main` and `Devices` are reserved and can't be preset names.
 - `Presets:GetResolved` returns more fields per bus (`Transition`, `BusTransition`, `Sources`) and on the mix (`LayerTransition`, `LayerTransitionSources`). Its `Transition` now includes the global default.
 

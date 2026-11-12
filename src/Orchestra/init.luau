@@ -20,6 +20,10 @@ local Presets = require("@self/Presets")
 -- Import > Studio
 local Bridge = require("@self/Studio/Bridge")
 
+-- Import > Channels
+local Channels = require("@self/Channels")
+local discover = require("@self/Channels/discover")
+
 -- Reserved: the Main layer's InsertChain is named `Inserts:Main`
 local MAIN_NAME = "Main"
 
@@ -74,10 +78,10 @@ end
 	the client to build the mixer:
 
 	```
-	Listener:<bus> -> Inserts:<bus> -> MixBus:<bus> -> Trim:<bus> -> Inserts:Main -> Master -> MainOut
+	Listener:<bus> -> Inserts:<bus> -> MixBus:<bus> -> Trim:<bus> -> Mute:<bus> -> Inserts:Main -> Master -> Mute:Main -> MainOut
 	```
 
-	Each bus in [Config.MIX_BUSES] gets an `AudioListener` on the camera, filtered by `AudioInteractionGroup`. Give an
+	The Mute stages belong to the desk's mute and solo, see [Channels]. Each bus in [Config.MIX_BUSES] gets an `AudioListener` on the camera, filtered by `AudioInteractionGroup`. Give an
 	emitter a bus name as its `AudioInteractionGroup` to send it to that bus.
 
 	Every bus has an [InsertChain] before its Fader ([Orchestra.Inserts]) and a trim Fader after it for the player's
@@ -170,6 +174,14 @@ end
 	@readonly
 
 	The engine's [Presets]: register presets before [Orchestra:Start], and Start applies the platform's preset.
+]=]
+
+--[=[
+	@prop Channels Channels
+	@within Orchestra
+	@readonly
+
+	Sources made into channels, and the desk's mute and solo, see [Channels].
 ]=]
 
 --[=[
@@ -266,6 +278,11 @@ function Orchestra.new()
 	self.Mixes = {}
 	self.Inserts = {}
 	self.Trims = {}
+	-- The desk's mute stage after each trim, by bus name, and after Master
+	self.MuteFaders = {}
+	self.MainMute = nil
+	-- The listener on each bus, by bus name, see Orchestra:AddListener
+	self._listeners = {}
 	-- Bus names in the order they were added
 	self._busNames = {} :: { string }
 
@@ -281,6 +298,7 @@ function Orchestra.new()
 
 	-- Presets can be registered before Start; Start applies them
 	engine.Presets = Presets.new(engine)
+	engine.Channels = Channels.new(engine)
 
 	return engine
 end
@@ -365,8 +383,10 @@ function Orchestra:Start(options: StartOptions?)
 	-- Create our Master fader..
 	self.Master = createMaster(trove, self.Fader)
 
-	-- Wire out Master to MainOut
-	self.Master.Routing:WireTo(self.MainOut.In)
+	-- Master -> the desk's Main mute -> MainOut
+	self.MainMute = trove:Construct(self.Fader, Mixes, { Name = "Mute:Main" })
+	self.Master.Routing:WireTo(self.MainMute.In)
+	self.MainMute.Routing:WireTo(self.MainOut.In)
 
 	-- The Main layer's inserts: every bus sums into them, and they feed Master
 	self.MainInserts = trove:Construct(self.InsertChain, Mixes, {
@@ -443,13 +463,20 @@ function Orchestra:AddMix(busName: string)
 		Name = string.format("Trim:%s", busName),
 	})
 
+	-- The desk's mute stage, see Channels
+	local mute = trove:Construct(self.Fader, SoundService.Mixes, {
+		Name = string.format("Mute:%s", busName),
+	})
+
 	inserts.Routing:WireTo(mixBus.In)
 	mixBus.Routing:WireTo(trim.In)
-	trim.Routing:WireTo(self.MainInserts.In)
+	trim.Routing:WireTo(mute.In)
+	mute.Routing:WireTo(self.MainInserts.In)
 
 	self.Inserts[busName] = inserts
 	self.Mixes[busName] = mixBus
 	self.Trims[busName] = trim
+	self.MuteFaders[busName] = mute
 	table.insert(self._busNames, busName)
 
 	-- A bus added after Start gets its volume from the active presets
@@ -511,8 +538,69 @@ function Orchestra:AddListener(busName: string)
 
 	-- Wire it to the appropriate mix bus
 	listener.Routing:WireTo(self.Inserts[busName].In)
+	self._listeners[busName] = listener
 
 	return listener
+end
+
+--[=[
+	@within Orchestra
+	Returns the sources that feed a bus, found in the audio graph the game built: streams (AudioPlayer,
+	AudioDeviceInput, AudioTextToSpeech) that reach an AudioEmitter whose `AudioInteractionGroup` is the bus (3D), or
+	are wired straight into the bus's inserts (2D). A stream that reaches several emitters is one source.
+
+	Each source is `{ Root: Instance, Name: string, Kind: "Player" | "Mic input" | "TTS", Space: "2D" | "3D",
+	Emitters: { AudioEmitter } }`. Reads the graph only. Errors if the bus doesn't exist.
+
+	@param busName string
+	@return { Source }
+]=]
+function Orchestra:GetSources(busName: string)
+	assert(t.string(busName))
+
+	local inserts = self.Inserts[busName]
+	if not inserts then
+		error("Orchestra:GetSources - Mix bus does not exist: " .. busName, 2)
+	end
+
+	local listener = self._listeners[busName]
+	return discover(busName, workspace, inserts.In, listener and listener.Instance)
+end
+
+--[=[
+	@within Orchestra
+	Makes a source found on a bus into a channel, with its own inserts, fader and mute. See [Channels:Adopt].
+
+	@param root Instance -- The source's stream, from [Orchestra:GetSources]
+	@param props { Bus: string, Name: string?, Channels: ("Mono" | "Stereo")? }
+	@return Channel
+]=]
+function Orchestra:AdoptSource(root: Instance, props: { Bus: string, Name: string?, Channels: ("Mono" | "Stereo")? })
+	return self.Channels:Adopt(root, props)
+end
+
+--[=[
+	@within Orchestra
+	Mutes or unmutes a bus, `"Main"`, or a channel (by its stream). A live desk control: presets never set it. See
+	[Channels:SetMuted].
+
+	@param target string | Instance
+	@param muted boolean
+]=]
+function Orchestra:SetMuted(target: string | Instance, muted: boolean)
+	self.Channels:SetMuted(target, muted)
+end
+
+--[=[
+	@within Orchestra
+	Solos or unsolos a bus or a channel (by its stream). A live desk control: presets never set it. See
+	[Channels:SetSoloed].
+
+	@param target string | Instance
+	@param soloed boolean
+]=]
+function Orchestra:SetSoloed(target: string | Instance, soloed: boolean)
+	self.Channels:SetSoloed(target, soloed)
 end
 
 -- Requiring Orchestra has no side effects: call `:Start()` on the client to set up the engine
