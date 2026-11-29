@@ -9,6 +9,7 @@ local Trove = Dependencies.Trove
 local applyInstanceProps = require("../../Instances/applyInstanceProps")
 local bindLifetime = require("../../Instances/bindLifetime")
 local Routing = require("../Routing")
+local bypass = require("./bypass")
 
 -- Functions
 local tAudioFlanger = t.tuple(t.Instance, t.optional(t.map(t.string, t.any)))
@@ -28,6 +29,7 @@ end
 ---------------------------------------------------------------------
 local AudioFlanger = {}
 AudioFlanger.__index = AudioFlanger
+bypass.mixin(AudioFlanger)
 
 --[=[
 	@class AudioFlanger

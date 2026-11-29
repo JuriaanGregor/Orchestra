@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+Groundwork for the Studio plugin's live mixing: edit a preset while the game runs, then store it.
+
+### Added
+
+- **Edit sessions**: `Presets:Edit(target)` returns an `EditSession` (`SetVolume`, `SetTransition`, `SetInsertProp`, `AddInsert`, `RemoveInsert`, `Store`, `StoreAs`, `Recall`, `End`, `GetDefinition`). Edits play right away; `Store` keeps only what differs from the presets the target extends. `Presets:GetEditSession`.
+- **Device presets**: a definition's `Device` field (`Mobile`, `Desktop`, `Console`) lets a device type have several presets. Pick the active one with `Presets:SetDevicePreset`, or with a `Devices` module in a presets folder. `GetDevicePreset`, `GetDevicePresets`.
+- **Transitions per bus and globally**: `Transition` on a bus or on Main in a preset, and `Orchestra:Start({ Transition = ... })` as the default. The most specific wins: bus, then layer, then global. A snapshot's push and pop use its own transitions per bus.
+- **Value sources**: the resolved mix records which preset set each volume and transition field (`Sources`), and which preset added each insert (`AddedBy`).
+- `Presets:GetSource` and `GetDevicesSource` (the ModuleScripts `RegisterFolder` read), and `Presets:GetDefinition`.
+- **Preset serializer** (`Studio/serialize`): writes a definition as preset module source, keeping the module's comments, and tells whether an existing module is plain data. `Studio/codec` makes definitions safe for plugin settings (JSON).
+- **Studio bridge**: in Studio, `Orchestra:Start` adds `OrchestraBridge` and `OrchestraBridgeChanged` to `SoundService.Mixes`, so the plugin can drive the live mix.
+
+- **Sources and channels**: `Orchestra:GetSources(bus)` finds the streams feeding a bus (through emitters with that `AudioInteractionGroup`, or wired straight into the bus). `Orchestra:AdoptSource(root, { Bus })` makes one a `Channel`: an insert chain, a fader and a mute stage spliced in after its stream, leaving the rest of the game's graph as it was. `Orchestra.Channels`.
+- **Mute and solo**: `Orchestra:SetMuted(target, on)` and `Orchestra:SetSoloed(target, on)` for buses, Main and channels. Live desk controls; presets never set them.
+- **Utilities** for the plugin's desk: `Utility/metering` (0 dB = -18 dBFS, Pk at -3 dBFS), `Utility/faderLaw`, `Utility/eqResponse` (an approximate AudioEqualizer response), `Utility/channelCount` (mono or stereo, by measuring).
+- **Source IDs**: `Orchestra.Sources` gives the game's sounds an ID that survives streaming, respawns and new sessions: a readable name and a 5-letter code (`Footsteps-KAFMR`), stored on a stream or emitter as the `OrchestraId` attribute and the `OrchestraSource` tag. `NewId(name)` makes one (never one in use, never an offensive code, from 19 letters without `I J L O Q U V`), `Tag`, `Untag`, `GetId`. Instances with the same ID are copies of one source, each with its own 3-letter copy ID: `GetInstances`, `GetIds`, `GetCopyId`, and the `CopyAdded` / `CopyRemoved` signals, followed from `Orchestra:Start`.
+- **Sources in presets**: a preset's `Sources` sets the mix of the game's sounds by source ID (`Name`, `Volume`, `Inserts`, `Transition`), layered like buses. `GetResolved` returns them under `Sources`; edit sessions take a source ID as a chain (`SetVolume`, `SetInsertProp`, `AddInsert`, `RemoveInsert`, `SetTransition`) plus `SetSourceName`, and Store writes only what differs. The serializer writes them, and the bridge carries them with a `SetSourceName` command.
+- **Source mixes play**: when the mix sets a source ID, every live copy of that source is made a channel by itself and plays the source's volume and inserts, tweening with its transition. A tagged stream is adopted as itself, a tagged emitter as the streams feeding it that have no ID of their own; the bus is found along the wires, and a copy wired a moment later is picked up then. A copy that goes takes its channel with it, and a source the mix stops setting goes back to how the game made it. The desk state gives each channel its `SourceId` and `CopyId`.
+- **Bypass on effects**: every effect component has `SetBypass(on)` and `IsBypassed()`, using the instance's own `Bypass` property. The effect keeps its place in the chain, its wires and its settings.
+- **Bridge**: `GetSources`, `GetDesk`, `Adopt`, `SetChannelVolume`, `SetMuted`, `SetSoloed`, `AddChannelInsert`, `SetChannelInsertProp`, `RemoveChannelInsert`.
+
+### Changed
+
+- Each bus has a `Mute:<bus>` fader after its trim, and Master feeds `Mute:Main` before MainOut: the desk's mute and solo stages.
+- `Main` and `Devices` are reserved and can't be preset names.
+- **Mute and solo by source ID**: `Orchestra:SetMuted(id, on)` and `SetSoloed(id, on)` take a source ID: every copy of the source, now and later. The desk state reports them under `Sources`. The bridge's `GetSources` gives each source its `SourceId`, `CopyId` and tagged `Copy`, and `GetCopies(id)` lists a source's live copies with their emitters, channel outputs, bus and listener. `GetSourceIds()` lists the IDs with live copies.
+- A channel whose stream leaves the game is removed, along with its splice.
+- A bus name can't look like a source ID (`Name-CODE`), since edits name a chain by either.
+- `Presets:GetResolved` returns more fields per bus (`Transition`, `BusTransition`, `Sources`) and on the mix (`LayerTransition`, `LayerTransitionSources`). Its `Transition` now includes the global default.
+
 ## 0.1.0
 
 Presets: one mix definition per platform, with insert effects on every bus and on the Main layer.

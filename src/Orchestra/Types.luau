@@ -163,6 +163,9 @@ export type AUOutput = AUDeviceOutput | AUEmitter
 export type AUEffect = Node<AudioEffectInstance> & {
 	In: AudioEffectInstance,
 	Out: AudioEffectInstance,
+	-- Bypasses the effect (the instance's Bypass): it keeps its place, wires and settings
+	SetBypass: (self: any, bypassed: boolean) -> (),
+	IsBypassed: (self: any) -> boolean,
 }
 
 export type AUEqualizer = AUEffect & {

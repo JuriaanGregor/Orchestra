@@ -13,6 +13,7 @@ wally.lock
 
 # Add Sourcemap files 
 sourcemap.json
+plugin.sourcemap.json
 
 # Add roblox.yml
 roblox.yml

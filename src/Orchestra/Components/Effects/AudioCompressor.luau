@@ -12,6 +12,7 @@ local Enums = require("../../Enums")
 local applyInstanceProps = require("../../Instances/applyInstanceProps")
 local bindLifetime = require("../../Instances/bindLifetime")
 local Routing = require("../Routing")
+local bypass = require("./bypass")
 
 -- Functions
 local tAudioCompressor = t.tuple(t.Instance, t.optional(t.map(t.string, t.any)))
@@ -30,6 +31,7 @@ end
 ---------------------------------------------------------------------
 local AudioCompressor = {}
 AudioCompressor.__index = AudioCompressor
+bypass.mixin(AudioCompressor)
 
 --[=[
 	@class AudioCompressor

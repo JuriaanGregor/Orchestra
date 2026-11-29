@@ -3,7 +3,7 @@
 **Orchestra** is a Roblox audio framework written in Luau. It wraps Roblox's Audio API instances (`AudioPlayer`, `AudioFader`, `AudioEmitter`, `Wire`, ...) in components you wire together, like a DAW or a mixing desk. On the client it builds a mixer for you: one bus per sound category (`SFX`, `Music`, `UI`, ...), feeding into a Master fader. Every bus, and the Main layer before Master, has an insert chain for effects:
 
 ```
-Listener:<bus> -> Inserts:<bus> -> MixBus:<bus> -> Trim:<bus> -> Inserts:Main -> Master -> MainOut
+Listener:<bus> -> Inserts:<bus> -> MixBus:<bus> -> Trim:<bus> -> Mute:<bus> -> Inserts:Main -> Master -> Mute:Main -> MainOut
 ```
 
 > **Status:** early development (`v0.1.0`). The API may still change.
@@ -47,7 +47,10 @@ Add effects to a bus, or to the whole mix, through its insert chain. Player volu
 
 ```lua
 local chain = Orchestra.Inserts.Music
-chain:Add(Orchestra.Effects.new(Enums.Effect.Equalizer, chain.Instance, { Name = "Tone" }))
+local tone = chain:Add(Orchestra.Effects.new(Enums.Effect.Equalizer, chain.Instance, { Name = "Tone" }))
+
+-- Take it out of the signal for a moment: it keeps its place and settings
+tone:SetBypass(true)
 
 Orchestra.MainInserts:Add(Orchestra.Transforms.new(Enums.Transform.Limiter, Orchestra.MainInserts.Instance))
 
@@ -110,6 +113,26 @@ To keep one preset per file, put a ModuleScript per preset in a folder and regis
 Orchestra.Presets:RegisterFolder(ReplicatedStorage.Presets) -- Base, Mobile, Headphones, ...
 Orchestra:Start()
 ```
+
+### Source IDs
+
+Streaming, respawns and new sessions make new instances, so the mix can't hold on to a sound by its instance. Give the sound a source ID instead: a readable name and a 5-letter code, stored on the stream (or its emitter) as an attribute and a tag, which go wherever the instance goes. Make an ID once while building the game, and keep it:
+
+```lua
+print(Orchestra.Sources:NewId("Footsteps")) -- Footsteps-KAFMR, say: paste it into your code
+
+Orchestra.Sources:Tag(footstepsPlayer, "Footsteps-KAFMR")
+```
+
+Every instance with the same ID is a copy of one source, such as every zombie cloned from a template, and all copies share one mix. Set that mix in a preset, by ID:
+
+```lua
+Sources = {
+	["Footsteps-KAFMR"] = { Name = "Footsteps", Volume = 0.8, Inserts = { { Id = "Tone", Effect = Effect.Equalizer } } },
+},
+```
+
+Each copy that appears gets it straight away, and copies that stream back in or respawn get it again. `Orchestra.Sources:GetInstances(id)` lists the live copies. Codes leave out letters that are easy to mix up (`I J L O Q U V`) and never spell anything offensive. See [docs/design/source-ids.md](docs/design/source-ids.md).
 
 Upgrading from 0.0.2? See [CHANGELOG.md](CHANGELOG.md) for the breaking changes.
 

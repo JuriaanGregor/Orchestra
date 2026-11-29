@@ -10,6 +10,20 @@
 	- a new Id adds an insert (it needs an `Effect`), after the insert named by `After`, or at the end
 	- `Remove = true` takes an insert out
 	An insert keeps the type and position it was added with: changing either means removing it and adding a new Id.
+
+	Transitions resolve per bus (and for Main), field by field, the most specific level winning:
+	1. a bus's own `Transition` (`Buses.Music.Transition`, `Main.Transition`) in any layer
+	2. a layer's `Transition`
+	3. the global default passed in `options.Transition`, then 0.5 seconds
+	Within a level, the later layer wins.
+
+	Sources (the game's sounds, by source ID, see Orchestra.Sources) merge like buses: volume, inserts and transition,
+	plus a display `Name`, later layers winning. Unlike buses they aren't declared up front: an ID any layer mentions
+	is in the mix, and one no layer mentions isn't. A source's transition resolves like a bus's: its own, then the
+	layer's, then the global default.
+
+	Every value also records the preset that set it (`Sources`), so callers can tell a value a preset set from a
+	default, and which layer holds it.
 ]]
 
 export type InsertEntry = {
@@ -23,8 +37,11 @@ export type InsertEntry = {
 }
 
 export type Gain = {
+	-- Sources only: the name the desk shows for the source
+	Name: string?,
 	Volume: number?,
 	Inserts: { InsertEntry }?,
+	Transition: Transition?,
 }
 
 export type Transition = {
@@ -33,12 +50,17 @@ export type Transition = {
 	EasingDirection: Enum.EasingDirection?,
 }
 
+export type Device = "Mobile" | "Desktop" | "Console"
+
 export type Definition = {
 	Name: string,
 	Extends: string?,
+	Device: Device?,
 	Transition: Transition?,
 	Buses: { [string]: Gain }?,
 	Main: Gain?,
+	-- By source ID
+	Sources: { [string]: Gain }?,
 }
 
 export type ResolvedInsert = {
@@ -46,13 +68,48 @@ export type ResolvedInsert = {
 	Effect: any,
 	-- Every property a layer set, `Bypass` included
 	Props: { [string]: any },
-	-- The preset that last set each property, for error messages
+	-- The preset that last set each property
 	Sources: { [string]: string },
+	-- The preset that added the insert: it owns the insert's place in the chain
+	AddedBy: string,
+}
+
+export type TransitionField = "Time" | "EasingStyle" | "EasingDirection"
+
+-- Where a transition field came from: a bus's own Transition, a layer's, the global default, or the built-in one
+export type TransitionSource = {
+	Level: "Bus" | "Layer" | "Global" | "Default",
+	-- The preset that set it, for the Bus and Layer levels
+	Preset: string?,
+}
+
+export type ResolvedTransition = {
+	Time: number,
+	EasingStyle: Enum.EasingStyle?,
+	EasingDirection: Enum.EasingDirection?,
 }
 
 export type ResolvedGain = {
+	-- Sources only: the display name a layer set, or nil
+	Name: string?,
 	Volume: number,
 	Inserts: { ResolvedInsert },
+	-- The transition this bus (or Main) tweens with, every level merged
+	Transition: ResolvedTransition,
+	Sources: {
+		-- The preset that set Volume; nil when it's the default
+		Volume: string?,
+		-- Sources only: the preset that set Name
+		Name: string?,
+		Transition: { [string]: TransitionSource },
+	},
+	-- Only the fields a bus-level Transition set, and their presets
+	BusTransition: Transition,
+}
+
+export type Options = {
+	-- The global default transition: Orchestra:Start({ Transition = ... })
+	Transition: Transition?,
 }
 
 export type Resolved = {
@@ -60,14 +117,19 @@ export type Resolved = {
 	Layers: { string },
 	Buses: { [string]: ResolvedGain },
 	Main: ResolvedGain,
-	Transition: {
-		Time: number,
-		EasingStyle: Enum.EasingStyle?,
-		EasingDirection: Enum.EasingDirection?,
-	},
+	-- Every source a layer mentions, by source ID
+	Sources: { [string]: ResolvedGain },
+	-- The layer-level transition over the global default: what a bus without its own Transition uses
+	Transition: ResolvedTransition,
+	-- Only the fields a layer-level Transition set
+	LayerTransition: Transition,
+	-- The preset that set each LayerTransition field
+	LayerTransitionSources: { [string]: string },
 }
 
 local DEFAULT_TRANSITION_TIME = 0.5
+
+local TRANSITION_FIELDS: { TransitionField } = { "Time", "EasingStyle", "EasingDirection" }
 
 local function effectName(effect: any): string
 	return if typeof(effect) == "table" and typeof(effect.Name) == "string" then effect.Name else tostring(effect)
@@ -169,7 +231,8 @@ local function mergeInserts(inserts: { ResolvedInsert }, entries: { InsertEntry 
 			fail("adds insert '%s' without an Effect", entry.Id)
 		end
 
-		local insert: ResolvedInsert = { Id = entry.Id, Effect = entry.Effect, Props = {}, Sources = {} }
+		local insert: ResolvedInsert =
+			{ Id = entry.Id, Effect = entry.Effect, Props = {}, Sources = {}, AddedBy = presetName }
 
 		if entry.Props then
 			for key, value in entry.Props do
@@ -196,25 +259,62 @@ local function mergeInserts(inserts: { ResolvedInsert }, entries: { InsertEntry 
 	end
 end
 
-local function resolve(registry: { [string]: Definition }, layers: { string }, busNames: { string }): Resolved
+local function newGain(): ResolvedGain
+	return {
+		Volume = 1,
+		Inserts = {},
+		Transition = { Time = DEFAULT_TRANSITION_TIME },
+		Sources = { Transition = {} },
+		BusTransition = {},
+	}
+end
+
+local function resolve(
+	registry: { [string]: Definition },
+	layers: { string },
+	busNames: { string },
+	options: Options?
+): Resolved
+	local global: Transition = if options and options.Transition then options.Transition else {}
+
 	local resolved: Resolved = {
 		Layers = {},
 		Buses = {},
-		Main = { Volume = 1, Inserts = {} },
+		Main = newGain(),
+		Sources = {},
 		Transition = { Time = DEFAULT_TRANSITION_TIME },
+		LayerTransition = {},
+		LayerTransitionSources = {},
 	}
 
 	for _, bus in busNames do
-		resolved.Buses[bus] = { Volume = 1, Inserts = {} }
+		resolved.Buses[bus] = newGain()
 	end
+
+	-- The preset that set each bus-level transition field, by gain
+	local busTransitionSources: { [ResolvedGain]: { [string]: string } } = {}
 
 	local function mergeGain(target: ResolvedGain, gain: Gain, presetName: string, where: string)
 		if gain.Volume ~= nil then
 			target.Volume = gain.Volume
+			target.Sources.Volume = presetName
 		end
 
 		if gain.Inserts then
 			mergeInserts(target.Inserts, gain.Inserts, presetName, where)
+		end
+
+		if gain.Transition then
+			local sources = busTransitionSources[target] or {}
+			busTransitionSources[target] = sources
+
+			for _, field in TRANSITION_FIELDS do
+				local value = (gain.Transition :: any)[field]
+				if value ~= nil then
+					(target.BusTransition :: any)[field] = value
+					sources[field] = presetName
+				end
+			end
 		end
 	end
 
@@ -247,21 +347,72 @@ local function resolve(registry: { [string]: Definition }, layers: { string }, b
 				mergeGain(resolved.Main, definition.Main, definition.Name, "Main")
 			end
 
+			if definition.Sources then
+				for id, gain in definition.Sources do
+					local target = resolved.Sources[id] or newGain()
+					resolved.Sources[id] = target
+					mergeGain(target, gain, definition.Name, string.format("source '%s'", id))
+
+					if gain.Name ~= nil then
+						target.Name = gain.Name
+						target.Sources.Name = definition.Name
+					end
+				end
+			end
+
 			local transition = definition.Transition
 			if transition then
-				if transition.Time ~= nil then
-					resolved.Transition.Time = transition.Time
-				end
-
-				if transition.EasingStyle ~= nil then
-					resolved.Transition.EasingStyle = transition.EasingStyle
-				end
-
-				if transition.EasingDirection ~= nil then
-					resolved.Transition.EasingDirection = transition.EasingDirection
+				for _, field in TRANSITION_FIELDS do
+					local value = (transition :: any)[field]
+					if value ~= nil then
+						(resolved.LayerTransition :: any)[field] = value
+						resolved.LayerTransitionSources[field] = definition.Name
+					end
 				end
 			end
 		end
+	end
+
+	-- Most specific first: bus, layer, global, default
+	local function finish(gain: ResolvedGain?)
+		local result: { [string]: any } = { Time = DEFAULT_TRANSITION_TIME }
+		local sources: { [string]: TransitionSource } = {}
+		local busSources = if gain then busTransitionSources[gain] or {} else {}
+
+		for _, field in TRANSITION_FIELDS do
+			local busValue = if gain then (gain.BusTransition :: any)[field] else nil
+			local layerValue = (resolved.LayerTransition :: any)[field]
+			local globalValue = (global :: any)[field]
+
+			if busValue ~= nil then
+				result[field] = busValue
+				sources[field] = { Level = "Bus", Preset = busSources[field] }
+			elseif layerValue ~= nil then
+				result[field] = layerValue
+				sources[field] = { Level = "Layer", Preset = resolved.LayerTransitionSources[field] }
+			elseif globalValue ~= nil then
+				result[field] = globalValue
+				sources[field] = { Level = "Global" }
+			elseif field == "Time" then
+				sources[field] = { Level = "Default" }
+			end
+		end
+
+		if gain then
+			gain.Transition = result :: any
+			gain.Sources.Transition = sources
+		end
+
+		return result :: any
+	end
+
+	resolved.Transition = finish(nil)
+	for _, gain in resolved.Buses do
+		finish(gain)
+	end
+	finish(resolved.Main)
+	for _, gain in resolved.Sources do
+		finish(gain)
 	end
 
 	return resolved
