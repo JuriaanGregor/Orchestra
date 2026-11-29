@@ -24,6 +24,9 @@ local Bridge = require("@self/Studio/Bridge")
 local Channels = require("@self/Channels")
 local discover = require("@self/Channels/discover")
 
+-- Import > Sources
+local Sources = require("@self/Sources")
+
 -- Reserved: the Main layer's InsertChain is named `Inserts:Main`
 local MAIN_NAME = "Main"
 
@@ -185,6 +188,15 @@ end
 ]=]
 
 --[=[
+	@prop Sources Sources
+	@within Orchestra
+	@readonly
+
+	Source IDs on the game's sounds, so the mix finds them again after streaming, respawns and new sessions, and the
+	live copies that carry them, see [Sources].
+]=]
+
+--[=[
 	@prop InsertChain InsertChain
 	@within Orchestra
 	@readonly
@@ -299,6 +311,8 @@ function Orchestra.new()
 	-- Presets can be registered before Start; Start applies them
 	engine.Presets = Presets.new(engine)
 	engine.Channels = Channels.new(engine)
+	-- Tagging and making IDs work anywhere, before Start; Start begins watching the copies
+	engine.Sources = Sources.new()
 
 	return engine
 end
@@ -402,6 +416,9 @@ function Orchestra:Start(options: StartOptions?)
 
 	-- Pick the platform and apply its preset, without tweening
 	self.Presets:_start(options and options.Platform, options and options.Presets, options and options.Transition)
+
+	-- Follow the tagged sounds and their copies
+	self.Sources:Watch()
 
 	-- In Studio, the Orchestra plugin reaches the live mix through the bridge
 	if RunService:IsStudio() then

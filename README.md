@@ -114,6 +114,18 @@ Orchestra.Presets:RegisterFolder(ReplicatedStorage.Presets) -- Base, Mobile, Hea
 Orchestra:Start()
 ```
 
+### Source IDs
+
+Streaming, respawns and new sessions make new instances, so the mix can't hold on to a sound by its instance. Give the sound a source ID instead: a readable name and a 5-letter code, stored on the stream (or its emitter) as an attribute and a tag, which go wherever the instance goes. Make an ID once while building the game, and keep it:
+
+```lua
+print(Orchestra.Sources:NewId("Footsteps")) -- Footsteps-KAFMR, say: paste it into your code
+
+Orchestra.Sources:Tag(footstepsPlayer, "Footsteps-KAFMR")
+```
+
+Every instance with the same ID is a copy of one source, such as every zombie cloned from a template, and all copies share one mix. `Orchestra.Sources:GetInstances(id)` lists the live copies. Codes leave out letters that are easy to mix up (`I J L O Q U V`) and never spell anything offensive. See [docs/design/source-ids.md](docs/design/source-ids.md).
+
 Upgrading from 0.0.2? See [CHANGELOG.md](CHANGELOG.md) for the breaking changes.
 
 > **Set `SoundService.DefaultListenerLocation` to `None` in your place.** Otherwise Roblox's default listener wires itself into Orchestra's output, and emitters without an `AudioInteractionGroup` skip the mixer. Game scripts can't set this property, so set it in Studio or in your Rojo project (`test.project.json` does this).
