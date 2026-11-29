@@ -101,6 +101,29 @@ describe("changes", function()
 		})
 	end)
 
+	it("lists sources by their source ID, after the buses and Main", function()
+		local before = {
+			Name = "Desktop",
+			Sources = { ["Torch-BDFHW"] = { Volume = 1 } },
+		}
+		local after = {
+			Name = "Desktop",
+			Main = { Volume = 0.9 },
+			Sources = {
+				["Torch-BDFHW"] = { Name = "Torches", Volume = 0.5 },
+				["Footsteps-KAFMR"] = { Inserts = { { Id = "Tone", Effect = "Equalizer", Props = { LowGain = -4 } } } },
+			},
+		}
+
+		expect(changes.compare(before, after)).toEqual({
+			{ Path = { "Main", "Volume" }, After = "0.9 (−0.9 dB)" } :: any,
+			{ Path = { "Footsteps-KAFMR", "Tone", "Effect" }, After = "Equalizer" },
+			{ Path = { "Footsteps-KAFMR", "Tone", "LowGain" }, After = "-4" },
+			{ Path = { "Torch-BDFHW", "Name" }, After = "Torches" },
+			{ Path = { "Torch-BDFHW", "Volume" }, Before = "1 (0.0 dB)", After = "0.5 (−6.0 dB)" },
+		})
+	end)
+
 	it("lists every value of a new module", function()
 		expect(changes.compare(nil, { Name = "Paused", Buses = { SFX = { Volume = 0 } } })).toEqual({
 			{ Path = { "SFX", "Volume" }, After = "0 (−∞ dB)" },

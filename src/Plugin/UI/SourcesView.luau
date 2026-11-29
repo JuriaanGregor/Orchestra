@@ -3,6 +3,9 @@
 	The Sources panel (edit mode): the place's patch list. Every source ID in the place with the sounds that carry it,
 	and the keys to tag the selected sounds: with a new ID, or with an ID that's already here (they join it as copies).
 
+	A source whose copies play different sounds is flagged: most likely a Studio Duplicate kept the ID. The odd copies
+	get a New ID key that gives them their own.
+
 	Also where you choose how source IDs assigned on the desk during a playtest come back: waiting in Review for you to
 	Apply them, or applied as soon as they arrive.
 ]]
@@ -39,6 +42,8 @@ export type Props = {
 	OnTag: (id: string?) -> (),
 	OnSelect: (instances: { Instance }) -> (),
 	OnUntag: (instances: { Instance }) -> (),
+	-- Gives one copy a source ID of its own
+	OnNewId: (instance: Instance) -> (),
 	OnSetMode: (mode: PendingTags.Mode) -> (),
 }
 
@@ -73,9 +78,9 @@ local function CopyRow(scope: Scope, props: Props, copy: any, order: number)
 			}),
 			Label(scope, theme, {
 				Text = copy.Instance:GetFullName(),
-				Color = theme.Color(Color.SubText),
+				Color = if copy.Odd then theme.Color(Color.WarningText) else theme.Color(Color.SubText),
 				Size = theme.TextSize.Small,
-				Width = UDim.new(1, -190),
+				Width = UDim.new(1, if copy.Odd then -270 else -190),
 				Wrap = false,
 				LayoutOrder = 2,
 			}),
@@ -93,6 +98,16 @@ local function CopyRow(scope: Scope, props: Props, copy: any, order: number)
 					props.OnUntag({ copy.Instance })
 				end,
 			}),
+			if copy.Odd
+				then Button(scope, theme, {
+					Text = "New ID",
+					Primary = true,
+					LayoutOrder = 5,
+					OnActivated = function()
+						props.OnNewId(copy.Instance)
+					end,
+				}) :: Fusion.Child
+				else {},
 		}),
 	})
 end
@@ -151,7 +166,15 @@ local function SourceCard(scope: Scope, props: Props, group: Tagging.Tagged, ord
 					LayoutOrder = 3,
 				}),
 			}),
-			Row(scope, theme, 2, {
+			if group.Mixed
+				then Label(scope, theme, {
+					Text = "⚠ These copies don't all play the same sound. A Duplicate in Studio copies the ID too: give the odd ones their own with New ID, or keep them if they're meant to share this mix.",
+					Color = theme.Color(Color.WarningText),
+					Size = theme.TextSize.Small,
+					LayoutOrder = 2,
+				}) :: Fusion.Child
+				else {},
+			Row(scope, theme, 3, {
 				scope:Computed(function(use, innerScope: Scope): Fusion.Child
 					local count = use(props.Selected)
 					return Button(innerScope, theme, {
@@ -191,7 +214,10 @@ local function SourcesView(scope: Scope, props: Props)
 		for _, group in use(props.Tagged) do
 			table.insert(parts, group.Id .. "=" .. group.Name)
 			for _, copy in group.Copies do
-				table.insert(parts, (copy.CopyId or "?") .. "@" .. copy.Instance:GetFullName())
+				table.insert(
+					parts,
+					(copy.CopyId or "?") .. "@" .. copy.Instance:GetFullName() .. (if copy.Odd then "!" else "")
+				)
 			end
 		end
 		return table.concat(parts, "\n")

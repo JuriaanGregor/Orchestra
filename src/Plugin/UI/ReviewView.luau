@@ -5,6 +5,8 @@
 
 	Below them, the source IDs assigned on the desk during playtests, each with where it goes in the place, and Apply /
 	Discard. A sound the game creates itself can't be tagged here: its card shows the line to add to the game's code.
+
+	Last, the source IDs presets set a mix for that no sound may carry (see Orphans), to take out of those presets.
 ]]
 
 -- Required directly, not through Dependencies, so its types come along
@@ -13,6 +15,7 @@ local Fusion = require(script.Parent.Parent.DevPackages.Fusion)
 local PendingStores = require(script.Parent.Parent.PendingStores)
 local PendingTags = require(script.Parent.Parent.PendingTags)
 local Tagging = require(script.Parent.Parent.Tagging)
+local Orphans = require(script.Parent.Parent.Orphans)
 local Publish = require(script.Parent.Parent.Publish)
 local paths = require(script.Parent.Parent.Util.paths)
 local ThemeModule = require(script.Parent.Theme)
@@ -44,6 +47,8 @@ export type Props = {
 	Tags: Fusion.StateObject<{ PendingTags.Entry }>,
 	OnApplyTag: (entry: PendingTags.Entry, force: boolean) -> (),
 	OnDiscardTag: (entry: PendingTags.Entry) -> (),
+	-- Source IDs presets set a mix for that no sound may carry
+	Orphans: Fusion.StateObject<{ Orphans.Orphan }>,
 }
 
 local function ago(timestamp: number): string
@@ -527,6 +532,55 @@ local function ReviewView(scope: Scope, props: Props)
 
 			scope:ForPairs(tagsHere, function(_use, innerScope: Scope, index: number, entry: PendingTags.Entry)
 				return index, TagCard(innerScope, props, entry, 1000 + index)
+			end),
+
+			scope:Computed(function(use, innerScope: Scope): Fusion.Child?
+				local list = use(props.Orphans)
+				if #list == 0 then
+					return nil
+				end
+				local lines = {}
+				for _, orphan in list do
+					table.insert(lines, string.format("%s  in %s", orphan.Id, table.concat(orphan.Presets, ", ")))
+				end
+				return innerScope:New("Frame")({
+					Name = "Orphans",
+					LayoutOrder = 2000,
+					Size = UDim2.fromScale(1, 0),
+					AutomaticSize = Enum.AutomaticSize.Y,
+					BackgroundColor3 = theme.Color(Color.InputFieldBackground),
+					[Children] = Child({
+						innerScope:New("UICorner")({ CornerRadius = theme.Corner }),
+						innerScope:New("UIStroke")({ Color = theme.Color(Color.Border) }),
+						innerScope:New("UIPadding")({
+							PaddingTop = UDim.new(0, theme.Padding),
+							PaddingBottom = UDim.new(0, theme.Padding),
+							PaddingLeft = UDim.new(0, theme.Padding),
+							PaddingRight = UDim.new(0, theme.Padding),
+						}),
+						List(innerScope, theme.Gap),
+						Label(innerScope, theme, {
+							Text = if #list == 1
+								then "1 source ID no sound carries"
+								else string.format("%d source IDs no sound carries", #list),
+							Font = theme.Fonts.Bold,
+							Size = theme.TextSize.Title,
+							LayoutOrder = 1,
+						}),
+						Label(innerScope, theme, {
+							Text = "Presets set a mix for these, but nothing in the place is tagged with them and they had no copy in the last playtest. If the game doesn't tag them in code where it didn't run, take them out of those presets: the mix does nothing for them.",
+							Color = theme.Color(Color.SubText),
+							Size = theme.TextSize.Small,
+							LayoutOrder = 2,
+						}),
+						Label(innerScope, theme, {
+							Text = table.concat(lines, "\n"),
+							Font = theme.Fonts.Mono,
+							Size = theme.TextSize.Small,
+							LayoutOrder = 3,
+						}),
+					}),
+				})
 			end),
 		}),
 	})

@@ -27,7 +27,7 @@ Groundwork for the Studio plugin's live mixing: edit a preset while the game run
 
 - Each bus has a `Mute:<bus>` fader after its trim, and Master feeds `Mute:Main` before MainOut: the desk's mute and solo stages.
 - `Main` and `Devices` are reserved and can't be preset names.
-- **Mute and solo by source ID**: `Orchestra:SetMuted(id, on)` and `SetSoloed(id, on)` take a source ID: every copy of the source, now and later. The desk state reports them under `Sources`. The bridge's `GetSources` gives each source its `SourceId`, `CopyId` and tagged `Copy`, and `GetCopies(id)` lists a source's live copies with their emitters, channel outputs, bus and listener.
+- **Mute and solo by source ID**: `Orchestra:SetMuted(id, on)` and `SetSoloed(id, on)` take a source ID: every copy of the source, now and later. The desk state reports them under `Sources`. The bridge's `GetSources` gives each source its `SourceId`, `CopyId` and tagged `Copy`, and `GetCopies(id)` lists a source's live copies with their emitters, channel outputs, bus and listener. `GetSourceIds()` lists the IDs with live copies.
 - A channel whose stream leaves the game is removed, along with its splice.
 - A bus name can't look like a source ID (`Name-CODE`), since edits name a chain by either.
 - `Presets:GetResolved` returns more fields per bus (`Transition`, `BusTransition`, `Sources`) and on the mix (`LayerTransition`, `LayerTransitionSources`). Its `Transition` now includes the global default.

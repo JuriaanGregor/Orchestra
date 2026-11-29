@@ -163,6 +163,9 @@ end
 ---------------------------------------------------------------------
 local Publish = {}
 
+-- The definition a module holds now (plain: effects by name), or nil when it can't be read
+Publish.read = read
+
 function Publish.inspect(entry: PendingStores.Entry): Inspection
 	local function result(status: Status, rows: { changes.Row }, module: ModuleScript?, folder: Instance?): Inspection
 		return {

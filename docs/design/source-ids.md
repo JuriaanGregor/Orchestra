@@ -1,6 +1,6 @@
 # Design: source IDs that survive streaming, respawns and new sessions
 
-Status: steps 1 to 5 built (2026-11-29); Store and Review for `Sources`, and the warnings, to come
+Status: built (2026-11-29). Open: Rojo-managed sounds, and snapshot transitions per source
 
 ## Goal
 
@@ -204,9 +204,12 @@ untagged sources stay live only, as they are today.
 ## Pitfalls
 
 - **Duplicate in Studio copies the ID.** A copied sound meant to be different still mixes with the original. The
-  plugin warns when one ID is on streams that play different assets, and offers a fresh ID for the copy.
-- **IDs in presets that nothing carries any more** (the sound was deleted) stay harmless, and the Review panel lists
-  them so they can be cleaned up.
+  Sources panel flags an ID whose copies play different sounds (the most common one counts as the source's), and the
+  odd copies get a New ID key.
+- **IDs in presets that nothing carries any more** (the sound was deleted) stay harmless, and Review lists them so
+  they can be taken out. From edit mode alone that can't be told apart from an ID the game tags in code, so an ID is
+  listed only when a preset sets it, it isn't tagged in the place, and it had no copy during the last playtest: the
+  desk records which IDs had copies, and where each preset's module is.
 - **Several streams under one emitter with the emitter's ID** all get that one mix. Tag the streams if they need their
   own.
 
@@ -255,6 +258,7 @@ untagged sources stay live only, as they are today.
 
 ## Open questions
 
+- A snapshot's own per-source `Transition` isn't used for its push and pop yet; its layer transition is.
 - Tags and attributes set in Studio on an instance that Rojo syncs from files are replaced on the next sync unless
   they're in its files too (`Attributes` and `Tags` in a `.meta.json` or `.model.json`). The Sources panel can't
   write those yet; tag Rojo-managed sounds in code, or in their files, for now.

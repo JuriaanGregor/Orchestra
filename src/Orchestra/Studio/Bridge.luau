@@ -17,6 +17,7 @@
 	- GetState()
 	- GetSources(bus): the streams feeding a bus, see Orchestra:GetSources, each with its source ID and copy if tagged
 	- GetCopies(id): the live copies of a source, with their emitters, channels and the listener that hears them
+	- GetSourceIds(): the source IDs that have live copies
 	- GetDesk(): mute, solo and silence per bus and channel, and every channel's fader and output
 	- Adopt(root, bus, name?), SetChannelVolume(root, bus, name, volume): a source's stream is adopted as a channel on
 	  its first use
@@ -342,6 +343,10 @@ end
 
 -- The live copies of source `id`, for the desk's Copies list. Instances pass as references: the plugin reads their
 -- positions and audibility itself
+function Bridge:_GetSourceIds()
+	return self._engine.Sources:GetIds()
+end
+
 function Bridge:_GetCopies(id: any)
 	local engine = self._engine
 	local copies = {}

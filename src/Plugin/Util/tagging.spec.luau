@@ -28,6 +28,20 @@ describe("tagging", function()
 		expect(tagging.groupName("42", 2)).toBe("42")
 	end)
 
+	it("finds the copies that play a different sound from the rest", function()
+		local mixed, odd = tagging.oddOnes({ "rbxassetid://1", "rbxassetid://1", "rbxassetid://2" })
+		expect(mixed).toBe(true)
+		expect(odd).toEqual({ false, false, true })
+
+		-- A tie: the first copy's sound counts as the source's
+		local _, tie = tagging.oddOnes({ "a", "b" })
+		expect(tie).toEqual({ false, true })
+
+		local same, none = tagging.oddOnes({ "a", "a" })
+		expect(same).toBe(false)
+		expect(none).toEqual({ false, false })
+	end)
+
 	it("writes the line to add for a sound the game creates", function()
 		expect(tagging.codeLine("Torch-BDFHW", "AudioPlayer")).toBe('Orchestra.Sources:Tag(player, "Torch-BDFHW")')
 		expect(tagging.codeLine("Voice-KMNPR", "AudioTextToSpeech")).toBe(

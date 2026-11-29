@@ -21,6 +21,7 @@ local volume = Dependencies.volume
 local ids = Dependencies.ids
 local TestHooks = require(script.Parent.TestHooks)
 local PendingTags = require(script.Parent.PendingTags)
+local Orphans = require(script.Parent.Orphans)
 local Sources = require(script.Parent.Orchestra.Sources)
 local paths = require(script.Parent.Util.paths)
 
@@ -303,10 +304,50 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 		end
 	end
 	table.insert(scope, scope:Observer(mix):onChange(refreshSources))
+	-- What this playtest saw, for Review's list of IDs no sound carries (see Orphans): every source ID that had a live
+	-- copy, and where each preset's module is in edit mode
+	local seenIds: { [string]: boolean } = {}
+	local lastRecord = ""
+	local function recordPlaytest()
+		local ok, list = pcall(bridge.call, bridge, "GetSourceIds")
+		if ok then
+			for _, id in list do
+				seenIds[id] = true
+			end
+		end
+		local engineState = Fusion.peek(state.Engine)
+		local player = Players.LocalPlayer
+		local presets = {}
+		for _, preset in (engineState and engineState.Presets) or {} do
+			if preset.Source then
+				table.insert(presets, {
+					Name = preset.Name,
+					Path = paths.toEdit(preset.Source, if player then player.Name else ""),
+				})
+			end
+		end
+		local seen = {}
+		for id in seenIds do
+			table.insert(seen, id)
+		end
+		table.sort(seen)
+		local key = table.concat(seen, ",") .. "|" .. #presets
+		if key ~= lastRecord then
+			lastRecord = key
+			Orphans.save(plugin, {
+				Place = { PlaceId = game.PlaceId, Name = game.Name },
+				At = os.time(),
+				Seen = seen,
+				Presets = presets,
+			})
+		end
+	end
+
 	local sourceLoop = task.spawn(function()
 		while true do
 			task.wait(2)
 			refreshSources()
+			recordPlaytest()
 		end
 	end)
 	table.insert(scope, function()

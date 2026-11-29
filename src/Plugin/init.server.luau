@@ -20,6 +20,7 @@ local Fusion = require(script.DevPackages.Fusion)
 local Capture = require(script.Capture)
 local PendingStores = require(script.PendingStores)
 local PendingTags = require(script.PendingTags)
+local Orphans = require(script.Orphans)
 local Tagging = require(script.Tagging)
 local paths = require(script.Util.paths)
 local tagging = require(script.Util.tagging)
@@ -158,6 +159,15 @@ local function startEdit()
 			end,
 			OnPublishAll = publishAll,
 			Tags = tags,
+			-- Source IDs presets set that no sound may carry; read again with the place
+			Orphans = scope:Computed(function(use)
+				use(revision)
+				local taggedIds = {}
+				for _, group in Tagging.list() do
+					taggedIds[group.Id] = true
+				end
+				return Orphans.find(Orphans.load(plugin), taggedIds, paths.find, Publish.read)
+			end),
 			OnApplyTag = function(entry, force)
 				local ok, result = pcall(Tagging.apply, plugin, entry, force)
 				if ok then
@@ -234,6 +244,19 @@ local function startEdit()
 			OnUntag = function(instances)
 				local count = Tagging.untag(instances)
 				sourcesNotice:set(string.format("Took the ID off %d.", count))
+				readTagged()
+			end,
+			OnNewId = function(instance)
+				local ok, result = pcall(function()
+					return (Tagging.tag({ instance }, nil))
+				end)
+				if ok then
+					sourcesNotice:set(
+						string.format("%s has its own ID now: %s.", instance:GetFullName(), tostring(result))
+					)
+				else
+					sourcesNotice:set(tostring(result))
+				end
 				readTagged()
 			end,
 			OnSetMode = function(newMode)
@@ -328,9 +351,9 @@ local function startEdit()
 			for _, group in Tagging.list() do
 				local copies = {}
 				for _, copy in group.Copies do
-					table.insert(copies, { CopyId = copy.CopyId, Path = copy.Instance:GetFullName() })
+					table.insert(copies, { CopyId = copy.CopyId, Path = copy.Instance:GetFullName(), Odd = copy.Odd })
 				end
-				table.insert(list, { Id = group.Id, Name = group.Name, Copies = copies })
+				table.insert(list, { Id = group.Id, Name = group.Name, Copies = copies, Mixed = group.Mixed })
 			end
 			return list
 		end,
@@ -351,6 +374,13 @@ local function startEdit()
 			local count = Tagging.untag(instances)
 			readTagged()
 			return count
+		end,
+		Orphans = function()
+			local taggedIds = {}
+			for _, group in Tagging.list() do
+				taggedIds[group.Id] = true
+			end
+			return Orphans.find(Orphans.load(plugin), taggedIds, paths.find, Publish.read)
 		end,
 		PendingTags = function()
 			local list = {}

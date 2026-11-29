@@ -2,7 +2,8 @@
 --[[
 	Source IDs on the place's sounds, in edit mode (see docs/design/source-ids.md):
 
-	- list: every tagged sound in the place, grouped by source ID
+	- list: every tagged sound in the place, grouped by source ID, with the copies that play a different sound from the
+	  rest marked (most likely a Studio Duplicate that kept the ID)
 	- tag: gives the selected sounds one source ID (a new one, or one already in the place): they become copies of one
 	  source, each with its own copy ID, kept in the place so it lasts through streaming and new sessions
 	- untag: takes the source ID off
@@ -24,6 +25,7 @@ local ChangeHistoryService = game:GetService("ChangeHistoryService")
 local CollectionService = game:GetService("CollectionService")
 
 local Sources = require(script.Parent.Orchestra.Sources)
+local trace = require(script.Parent.Orchestra.Channels.trace)
 local PendingTags = require(script.Parent.PendingTags)
 local paths = require(script.Parent.Util.paths)
 local tagging = require(script.Parent.Util.tagging)
@@ -43,11 +45,23 @@ export type Inspection = {
 	CodeLine: string?,
 }
 
+export type Copy = {
+	Instance: Instance,
+	CopyId: string?,
+	ClassName: string,
+	-- What it plays: its asset (an emitter: the assets of the streams feeding it)
+	Sound: string,
+	-- It plays a different sound from most copies of its source
+	Odd: boolean,
+}
+
 export type Tagged = {
 	Id: string,
 	-- The ID's name part
 	Name: string,
-	Copies: { { Instance: Instance, CopyId: string?, ClassName: string } },
+	Copies: { Copy },
+	-- Its copies don't all play the same sound
+	Mixed: boolean,
 }
 
 -- One registry for reading and writing tags; it never watches, so it costs nothing in edit mode
@@ -78,6 +92,23 @@ local function recorded(name: string, change: () -> ())
 	end
 end
 
+-- What a tagged stream or emitter plays, to compare copies: an asset, a text to speech's text, or a mic
+local function soundOf(instance: Instance): string
+	local streams: { Instance } = if instance:IsA("AudioEmitter") then trace.rootsOf(instance) else { instance }
+	local parts = {}
+	for _, stream in streams do
+		if stream:IsA("AudioPlayer") then
+			table.insert(parts, stream.Asset)
+		elseif stream:IsA("AudioTextToSpeech") then
+			table.insert(parts, "tts:" .. stream.Text)
+		elseif stream:IsA("AudioDeviceInput") then
+			table.insert(parts, "mic")
+		end
+	end
+	table.sort(parts)
+	return table.concat(parts, "+")
+end
+
 -- Every tagged sound in the place, grouped by source ID, sorted by ID; copies in Explorer order
 function Tagging.list(): { Tagged }
 	local byId: { [string]: Tagged } = {}
@@ -88,7 +119,8 @@ function Tagging.list(): { Tagged }
 			continue
 		end
 		-- Named like the ID: its copies may be called Lantern1, Lantern2, ...
-		local group: Tagged = byId[id] or { Id = id, Name = string.match(id, "^(.-)%-") or id, Copies = {} }
+		local group: Tagged = byId[id]
+			or { Id = id, Name = string.match(id, "^(.-)%-") or id, Copies = {}, Mixed = false }
 		if not byId[id] then
 			byId[id] = group
 			table.insert(list, group)
@@ -97,6 +129,8 @@ function Tagging.list(): { Tagged }
 			Instance = instance,
 			CopyId = sources:GetCopyId(instance),
 			ClassName = instance.ClassName,
+			Sound = soundOf(instance),
+			Odd = false,
 		})
 	end
 	table.sort(list, function(a, b)
@@ -106,6 +140,15 @@ function Tagging.list(): { Tagged }
 		table.sort(group.Copies, function(a, b)
 			return a.Instance:GetFullName() < b.Instance:GetFullName()
 		end)
+		local sounds = {}
+		for _, copy in group.Copies do
+			table.insert(sounds, copy.Sound)
+		end
+		local mixed, odd = tagging.oddOnes(sounds)
+		group.Mixed = mixed
+		for index, copy in group.Copies do
+			copy.Odd = odd[index]
+		end
 	end
 	return list
 end

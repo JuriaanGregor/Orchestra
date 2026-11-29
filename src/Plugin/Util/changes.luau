@@ -2,9 +2,9 @@
 --[[
 	The before/after rows the Review view shows for a stored preset: what Publish would change in its module.
 
-	Both definitions are plain (effects by name). Each is flattened to rows such as `Music › Volume` or
-	`Main › Glue › Ratio`, in definition order, and the rows that differ are returned. Volumes also show their level
-	in dB.
+	Both definitions are plain (effects by name). Each is flattened to rows such as `Music › Volume`,
+	`Main › Glue › Ratio` or `Footsteps-KAFMR › Volume` (a source, by its source ID), in definition order, and the rows
+	that differ are returned. Volumes also show their level in dB.
 ]]
 
 export type Row = {
@@ -122,6 +122,13 @@ local function flatten(definition: { [string]: any }?): { { Path: { string }, Va
 	end
 	if definition.Main then
 		gain("Main", definition.Main)
+	end
+	for _, id in sortedKeys(definition.Sources or {}) do
+		local source = definition.Sources[id]
+		if source.Name ~= nil then
+			add({ id, "Name" }, value(source.Name))
+		end
+		gain(id, source)
 	end
 
 	return rows
