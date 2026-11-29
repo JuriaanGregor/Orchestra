@@ -64,6 +64,31 @@ local function find(path: Path, root: Instance?): Instance?
 	return current
 end
 
+-- Like find, but also says how many instances the path could mean: more than 1 when a level has several children with
+-- the same name (find takes the first), 0 when it leads nowhere
+local function findAll(path: Path, root: Instance?): (Instance?, number)
+	local current: Instance? = root or game
+	local count = 1
+	for _, name in path do
+		if not current then
+			return nil, 0
+		end
+		local matches = 0
+		for _, child in current:GetChildren() do
+			if child.Name == name then
+				matches += 1
+			end
+		end
+		if matches == 0 then
+			return nil, 0
+		end
+		count *= matches
+		current = current:FindFirstChild(name)
+	end
+
+	return current, count
+end
+
 local function format(path: Path): string
 	return table.concat(path, " › ")
 end
@@ -72,5 +97,6 @@ return table.freeze({
 	toEdit = toEdit,
 	pathOf = pathOf,
 	find = find,
+	findAll = findAll,
 	format = format,
 })

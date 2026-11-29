@@ -1,7 +1,9 @@
 --!strict
 --[[
-	Inside a source, a bus or Main: its signal flow left to right, its inserts, and the selected insert's controls. An
-	Equalizer gets the band-coloured EQ graph and band cards; other types get sliders. "+" adds an insert at the end.
+	Inside a source, a source ID, a bus or Main: its signal flow left to right, its inserts, and the selected insert's
+	controls. An Equalizer gets the band-coloured EQ graph and band cards; other types get sliders. "+" adds an insert
+	at the end. A source ID (every copy of a tagged sound) starts with its Copies: where each copy is, and what reaches
+	the listener from it. Its inserts are on every copy, through the edit session like a bus's.
 
 	Processing works at both levels: a bus's (or Main's) inserts change the playing preset through the edit session; a
 	source's go into its own channel, which it gets on its first insert. Everything is live only.
@@ -15,6 +17,7 @@ local Params = require(script.Parent.Parent.Params)
 local Fader = require(script.Parent.Fader)
 local Slider = require(script.Parent.Slider)
 local EqGraph = require(script.Parent.EqGraph)
+local CopiesList = require(script.Parent.CopiesList)
 
 local Dependencies = require(script.Parent.Parent.Parent.Dependencies)
 local eqResponse = Dependencies.eqResponse
@@ -26,23 +29,32 @@ local peek = Fusion.peek
 
 type Scope = Fusion.Scope<typeof(Fusion)>
 
-export type Kind = "Bus" | "Main" | "Channel"
+export type Kind = "Bus" | "Main" | "Channel" | "Source"
 
 export type Props = {
 	State: any,
 	Taps: any,
 	Drag: Fader.Drag,
-	-- A bus name, "Main", or a source's stream
+	-- A bus name, "Main", a source ID, or a source's stream
 	Target: any,
 	Kind: Kind,
 	Name: string,
 	-- The bus a source feeds
 	Bus: string?,
 	Color: Color3,
+	-- For a source ID: Locate, and what it marks now
+	Locate: any?,
+	Locating: Fusion.StateObject<any>?,
+	-- For a source without an ID: gives it one (a new one with nil, or joins `id` as a copy), and the IDs on its bus
+	OnAssignId: ((id: string?) -> ())?,
+	JoinIds: { { Id: string, Name: string } }?,
 	OnBack: () -> (),
 }
 
 local RTA_INTERVAL = 0.05
+
+-- The Copies view of a source ID, in the insert selection (insert Ids are effect names, so they can't clash)
+local COPIES = "\0copies"
 
 local function key(
 	scope: Scope,
@@ -146,7 +158,12 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 	local function reselect()
 		local list = peek(inserts)
 		local current = peek(selectedInsert)
-		if current == "+" then
+		if current == "+" or current == COPIES then
+			return
+		end
+		-- A source ID opens on its copies
+		if current == "" and props.Kind == "Source" then
+			selectedInsert:set(COPIES)
 			return
 		end
 		for _, insert in list do
@@ -174,6 +191,8 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 		before, after = { "Sources", "Listener" }, { "Fader", "Trim", "Mute", "→ Main" }
 	elseif props.Kind == "Main" then
 		before, after = { "All buses" }, { "Master", "Mute", "→ Output" }
+	elseif props.Kind == "Source" then
+		before, after = {}, { "Fader", "Mute", "→ " .. (props.Bus or "bus") }
 	else
 		before, after = { "Stream" }, { "Fader", "Mute", "→ " .. (props.Bus or "bus") }
 	end
@@ -228,6 +247,23 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 		for _, text in before do
 			order += 1
 			table.insert(children, fixedStage(innerScope, text, order))
+			arrow()
+		end
+		-- A source ID's copies: every one feeds the same chain
+		if props.Kind == "Source" then
+			order += 1
+			table.insert(
+				children,
+				key(innerScope, "Copies", {
+					Active = innerScope:Computed(function(inner)
+						return inner(selectedInsert) == COPIES
+					end),
+					OnActivated = function()
+						selectedInsert:set(COPIES)
+					end,
+					Order = order,
+				})
+			)
 			arrow()
 		end
 		for _, insert in peek(inserts) do
@@ -699,6 +735,17 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 		local id = use(selectedInsert)
 		if id == "+" then
 			return addGrid(innerScope)
+		elseif id == COPIES then
+			return CopiesList(innerScope, {
+				State = state,
+				Taps = props.Taps,
+				Id = target,
+				Name = props.Name,
+				Color = props.Color,
+				Locate = props.Locate,
+				Locating = props.Locating or innerScope:Value(nil),
+				LayoutOrder = 1,
+			})
 		end
 		local insert = findInsert(id)
 		if not insert then
@@ -709,6 +756,7 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 
 	local kindText = if props.Kind == "Channel"
 		then "Source on " .. (props.Bus or "?")
+		elseif props.Kind == "Source" then target .. " on " .. (props.Bus or "?") .. " · every copy"
 		elseif props.Kind == "Main" then "The Main layer"
 		else "Bus"
 
@@ -755,6 +803,38 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 						Order = 3,
 					}),
 					label(scope, kindText .. " · live only", { Color = colors.TextQuiet, Order = 4 }),
+					-- A source without an ID: Assign ID, or join one already on this bus as another copy
+					if props.OnAssignId
+						then key(scope, "Assign ID", {
+							OnActivated = function()
+								(props.OnAssignId :: any)(nil)
+							end,
+							Order = 6,
+						}) :: Fusion.Child
+						else {},
+					(function(): Fusion.Child
+						local onAssign = props.OnAssignId
+						if not onAssign then
+							return {}
+						end
+						local keys = {}
+						local joins: { { Id: string, Name: string } } = props.JoinIds or {}
+						for index, join in joins do
+							if index > 3 then
+								break
+							end
+							table.insert(
+								keys,
+								key(scope, "Join " .. join.Name, {
+									OnActivated = function()
+										onAssign(join.Id)
+									end,
+									Order = 6 + index,
+								})
+							)
+						end
+						return keys
+					end)(),
 					label(
 						scope,
 						scope:Computed(function(use)

@@ -38,6 +38,9 @@ export type Props = {
 	OnSolo: (() -> ())?,
 	OnSelect: () -> (),
 	FxLabel: UsedAs<string>,
+	-- A source with copies in the world: a Locate key next to FX, lit while its copies are marked
+	OnLocate: (() -> ())?,
+	Locating: UsedAs<boolean>?,
 
 	-- A later layer sets the fader: the name of that layer
 	HeldBy: UsedAs<string?>?,
@@ -179,14 +182,38 @@ local function ChannelStrip(scope: Scope, props: Props): Fusion.Child
 					}),
 				}),
 			}),
-			Key(scope, {
-				Text = props.FxLabel,
-				Active = props.Selected,
-				ActiveColor = colors.SelectFill,
-				ActiveText = colors.SelectText,
-				OnActivated = props.OnSelect,
+			-- FX, or FX and Locate side by side: the row is the same size either way
+			scope:New("Frame")({
+				Name = "FxRow",
 				LayoutOrder = 3,
+				BackgroundTransparency = 1,
 				Size = UDim2.fromOffset(inner, Palette.KeyHeight),
+				[Children] = Child({
+					scope:New("UIListLayout")({
+						FillDirection = Enum.FillDirection.Horizontal,
+						Padding = UDim.new(0, 4),
+						SortOrder = Enum.SortOrder.LayoutOrder,
+					}),
+					Key(scope, {
+						Text = props.FxLabel,
+						Active = props.Selected,
+						ActiveColor = colors.SelectFill,
+						ActiveText = colors.SelectText,
+						OnActivated = props.OnSelect,
+						LayoutOrder = 1,
+						Size = UDim2.fromOffset(if props.OnLocate then (inner - 4) / 2 else inner, Palette.KeyHeight),
+					}),
+					Key(scope, {
+						Text = "LOC",
+						Active = props.Locating or false,
+						ActiveColor = colors.Locate,
+						ActiveText = colors.SoloText,
+						OnActivated = props.OnLocate,
+						LayoutOrder = 2,
+						Size = UDim2.fromOffset((inner - 4) / 2, Palette.KeyHeight),
+						Visible = props.OnLocate ~= nil,
+					}),
+				}),
 			}),
 
 			-- Meter and fader, side by side

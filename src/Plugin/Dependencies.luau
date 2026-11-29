@@ -14,6 +14,7 @@ local faderLaw = require(Root.Orchestra.Utility.faderLaw)
 local volume = require(Root.Orchestra.Utility.volume)
 local eqResponse = require(Root.Orchestra.Utility.eqResponse)
 local channelCount = require(Root.Orchestra.Utility.channelCount)
+local ids = require(Root.Orchestra.Sources.ids)
 
 return {
 	Fusion = Fusion,
@@ -24,4 +25,5 @@ return {
 	volume = volume,
 	eqResponse = eqResponse,
 	channelCount = channelCount,
+	ids = ids,
 }

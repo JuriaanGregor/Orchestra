@@ -1,6 +1,6 @@
 # Design: source IDs that survive streaming, respawns and new sessions
 
-Status: draft, 2026-11-29
+Status: steps 1 to 5 built (2026-11-29); Store and Review for `Sources`, and the warnings, to come
 
 ## Goal
 
@@ -138,9 +138,10 @@ The Inside view of a source gets a **Copies** list:
 
 - every live copy, by its copy ID: 3D copies nearest first, then 2D copies
 - per 3D copy: its distance to the listener, and its emitter
-- a level **as heard**: the channel's measured output, minus the emitter's distance attenuation at that distance.
-  This is computed, not measured: the listener sums every copy, so one copy can't be measured on its own after
-  distance. The desk says so. A 2D copy's level as heard is its channel's output.
+- a level **as heard**: the channel's measured output times the emitter's audibility at the listener
+  (`AudioEmitter:GetAudibilityFor`, which covers distance and angle, the default curve included). This is computed,
+  not measured: the listener sums every copy, so one copy can't be measured on its own after distance. The desk says
+  so. A 2D copy's level as heard is its channel's output.
 - 3D copies too far away to be heard are greyed
 
 **Locate** (a key on the strip and in the Copies list) highlights the copies in the 3D view of the playtest:
@@ -169,11 +170,36 @@ the inserts and the fader work on. The Copies list is where you read what reache
 Lookups: `Orchestra.Sources:GetId(instance)`, `Orchestra.Sources:GetInstances(id)`, and a signal when copies come and
 go, which the desk's count and Copies list use.
 
+### How it's built (step 5)
+
+- **The Sources panel** (edit mode, toolbar button "Sources") lists every source ID in the place with the sounds that
+  carry it. *Tag selection with a new ID* tags the selected streams and emitters together: one ID for all of them,
+  named after the first without its number (Lantern1, Lantern2 → `Lantern-…`), each with its own copy ID. *Add
+  selection* on an ID joins the selection to it as more copies. *Select* and *Untag* per copy, or for the whole ID.
+  Every change is one step in Studio's undo history.
+- **Assign ID** on the desk (inside an untagged source) gives it a new ID, or *Join* one of the IDs on its bus. It's
+  tagged live straight away, and kept in a plugin setting for edit mode.
+- **How it reaches edit mode is a setting**, on the Sources panel: *Review first* (the default) lists it in Review
+  with Apply / Discard, like a stored scene; *Apply automatically* puts it on the sound as soon as it arrives. What
+  can't be applied stays in Review either way:
+  - *Missing*: the game creates the sound, so it isn't in the place. The card shows the line to add, such as
+    `Orchestra.Sources:Tag(player, "Torch-BDFHW")`, in a box you can copy from.
+  - *Ambiguous*: siblings share a name, so the path could mean more than one sound. Tag it from the Sources panel.
+  - *Retag*: it already has another ID; *Apply anyway* replaces it.
+  - *WrongClass*, *OtherPlace*: something else is there now, or it was assigned in another place.
+
 ## Capture and Store
 
 The desk's edit session gets `Sources[id]` next to its buses. A fader move or an insert on a tagged source goes there,
 **Store** writes it into the preset module like any other change, and the readable `Name` goes with it. Changes to
 untagged sources stay live only, as they are today.
+
+### Notes from building the desk
+
+- Plugins can't call `GetWorldCFrame` on emitters and listeners (it needs a capability they don't have), so the desk
+  works out where they are from what holds them: their parent, or their `PositionInstance`.
+- `GetAudibilityFor` works from the plugin. Measured: 0.2 at 20 studs on an emitter with the default settings, which
+  is 4 / distance (the default 4-stud minimum of `DistanceAttenuationBounds`).
 
 ## Pitfalls
 
@@ -209,6 +235,8 @@ untagged sources stay live only, as they are today.
 - Codes use 19 letters: no `I`, `J`, `L`, `O`, `Q`, `U` or `V`. Codes may spell words, but never offensive ones: a
   blocklist is checked when a code is made or typed in. (2026-11-29)
 - The ID lives on the stream, and an emitter's ID applies to the streams reaching it that have none. (2026-11-29)
+- Edit mode tags through a Sources panel; sounds tagged together share one ID as copies. A playtest's Assign ID
+  reaches edit mode through Review or automatically, as the user chooses on the panel. (2026-11-29)
 - All copies with one ID share one mix. Copies differ only in where they are (3D or 2D) and in their own copy ID.
   Processing, buses and Main stay global; the desk shows where copies are and highlights them. (2026-11-29)
 - The blocklist is our own: a small list kept in the SDK (`Sources/blocklist.luau`), so it works offline and in edit
@@ -224,3 +252,9 @@ untagged sources stay live only, as they are today.
   containing one, over many draws.
 - It's kept short on purpose and grows when someone spots a bad code. Adding a word never changes existing IDs: they
   stay valid, and the check only applies to new codes and codes typed in.
+
+## Open questions
+
+- Tags and attributes set in Studio on an instance that Rojo syncs from files are replaced on the next sync unless
+  they're in its files too (`Attributes` and `Tags` in a `.meta.json` or `.model.json`). The Sources panel can't
+  write those yet; tag Rojo-managed sounds in code, or in their files, for now.

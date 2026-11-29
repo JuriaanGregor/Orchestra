@@ -32,6 +32,8 @@ local Colors = table.freeze({
 	SelectText = Color3.fromHex("#DCE8FF"),
 	Mute = Color3.fromHex("#C93A3F"),
 	Solo = Color3.fromHex("#F5C542"),
+	-- Locate: its key, and the copies marked in the world when a strip has no colour of its own
+	Locate = Color3.fromHex("#4FD1C5"),
 	SoloText = Color3.fromHex("#1A1A1A"),
 	Changed = Color3.fromHex("#F2A93B"),
 	-- A bypassed insert: its Bypass key, and its border in the signal path (the same red as Mute)

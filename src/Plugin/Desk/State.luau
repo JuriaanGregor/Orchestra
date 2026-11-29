@@ -7,6 +7,8 @@
 	- Fader positions are read straight off the AudioFader instances every frame, so tweens show as they happen.
 	- Bus and Main faders are edits to the preset that's playing (the device's active preset), through an edit
 	  session. Nothing is stored: the edits last until the playtest stops.
+	- A source ID (a tagged sound, see Orchestra.Sources) has one fader for all its copies. It's an edit to the playing
+	  preset's Sources, like a bus fader, and reads back from the first copy's channel.
 	- A fader is held when a later layer (an output profile or a snapshot) sets that volume: moving it in the playing
 	  preset would change nothing you hear.
 ]]
@@ -17,6 +19,7 @@ local SoundService = game:GetService("SoundService")
 local Fusion = require(script.Parent.Parent.DevPackages.Fusion)
 local Dependencies = require(script.Parent.Parent.Dependencies)
 local volume = Dependencies.volume
+local ids = Dependencies.ids
 
 local peek = Fusion.peek
 
@@ -64,8 +67,9 @@ local function State(scope: Scope, bridge: Bridge)
 			end
 		end)
 	end
-	-- Mute, solo and silence per bus and channel, and every channel's fader and output
-	local desk = scope:Value({ Buses = {}, Channels = {} } :: any)
+
+	-- Mute, solo and silence per bus, source ID and channel, and every channel's fader and output
+	local desk = scope:Value({ Buses = {}, Channels = {}, Sources = {} } :: any)
 
 	local function refresh()
 		local ok, result = pcall(bridge.call, bridge, "GetState")
@@ -115,8 +119,24 @@ local function State(scope: Scope, bridge: Bridge)
 	-- Fader positions in dB, read every frame
 	local faderValues: { [string]: Fusion.Value<number> } = {}
 	local function faderInstance(key: string): AudioFader?
+		if ids.isValid(key) then
+			-- A source: its first copy's channel fader; every copy's fader is sent the same volume
+			for _, channel in peek(desk).Channels do
+				if channel.SourceId == key and channel.Fader then
+					return channel.Fader
+				end
+			end
+			return nil
+		end
 		local name = if key == MAIN then "Master" else "MixBus:" .. key
 		return mixes:FindFirstChild(name) :: AudioFader?
+	end
+
+	-- A source's volume as the mix sets it (1 when it doesn't), for a source with no channel yet
+	local function sourceVolume(key: string): number
+		local state = peek(engine)
+		local gain = state and state.Mix and state.Mix.Sources and state.Mix.Sources[key]
+		return if gain then gain.Volume else 1
 	end
 	local function faderDecibels(key: string): Fusion.Value<number>
 		local existing = faderValues[key]
@@ -229,6 +249,8 @@ local function State(scope: Scope, bridge: Bridge)
 				local fader = faderInstance(key)
 				if fader then
 					value:set(volume.ToDecibels(fader.Volume))
+				elseif ids.isValid(key) and not pending[key] then
+					value:set(volume.ToDecibels(sourceVolume(key)))
 				end
 			end
 		end)
@@ -263,7 +285,10 @@ local function State(scope: Scope, bridge: Bridge)
 				if not state or not state.Mix then
 					return nil
 				end
-				local gain = if key == MAIN then state.Mix.Main else state.Mix.Buses[key]
+				local gain = if key == MAIN
+					then state.Mix.Main
+					elseif ids.isValid(key) then (state.Mix.Sources or {})[key]
+					else state.Mix.Buses[key]
 				local source = gain and gain.Sources and gain.Sources.Volume
 				if isHeld(state.Mix.Layers, use(target), source) then
 					return source
@@ -307,7 +332,7 @@ local function State(scope: Scope, bridge: Bridge)
 					end
 				end
 			else
-				local entry = state.Buses[subject]
+				local entry = if ids.isValid(subject) then (state.Sources or {})[subject] else state.Buses[subject]
 				muted = entry ~= nil and entry.Muted
 			end
 			local ok, problem = pcall(bridge.call, bridge, "SetMuted", subject, not muted, bus, name)
@@ -327,7 +352,7 @@ local function State(scope: Scope, bridge: Bridge)
 					end
 				end
 			else
-				local entry = state.Buses[subject]
+				local entry = if ids.isValid(subject) then (state.Sources or {})[subject] else state.Buses[subject]
 				soloed = entry ~= nil and entry.Soloed
 			end
 			local ok, problem = pcall(bridge.call, bridge, "SetSoloed", subject, not soloed, bus, name)
@@ -356,7 +381,7 @@ local function State(scope: Scope, bridge: Bridge)
 					end
 					return { Muted = false, Soloed = false, SoloMuted = false }
 				end
-				local entry = state.Buses[subject]
+				local entry = if ids.isValid(subject) then (state.Sources or {})[subject] else state.Buses[subject]
 				if not entry then
 					return { Muted = false, Soloed = false, SoloMuted = false }
 				end
@@ -376,7 +401,14 @@ local function State(scope: Scope, bridge: Bridge)
 			end)
 		end,
 
-		-- The inserts on a bus, "Main" or a source's stream, in chain order: { Id, Effect, Instance, AddedBy }
+		-- The live copies of a source ID: each with its instance, copy ID, 2D or 3D, emitters, channel outputs, bus and
+		-- the listener that hears it. Read from the engine when called
+		Copies = function(id: string): { any }
+			local ok, result = pcall(bridge.call, bridge, "GetCopies", id)
+			return if ok then result else {}
+		end,
+
+		-- The inserts on a bus, "Main", a source ID, or a source's stream, in chain order: { Id, Effect, Instance, AddedBy }
 		InsertsOf = function(innerScope: Scope, subject: any): Fusion.Computed<{ any }>
 			return innerScope:Computed(function(use): { any }
 				if typeof(subject) == "Instance" then
@@ -391,8 +423,24 @@ local function State(scope: Scope, bridge: Bridge)
 				if not state or not state.Mix then
 					return {}
 				end
-				local gain = if subject == MAIN then state.Mix.Main else state.Mix.Buses[subject]
-				local folder = mixes:FindFirstChild("Inserts:" .. subject)
+				local isSource = ids.isValid(subject)
+				local gain = if subject == MAIN
+					then state.Mix.Main
+					elseif isSource then (state.Mix.Sources or {})[subject]
+					else state.Mix.Buses[subject]
+				local folder = if isSource then nil else mixes:FindFirstChild("Inserts:" .. subject)
+				-- A source's inserts are on every copy's channel: the controls read the first copy's
+				local firstCopy: { [string]: Instance } = {}
+				if isSource then
+					for _, channel in use(desk).Channels do
+						if channel.SourceId == subject then
+							for _, insert in channel.Inserts do
+								firstCopy[insert.Id] = insert.Instance
+							end
+							break
+						end
+					end
+				end
 				local layers = state.Mix.Layers
 				local editing = use(target)
 				local list = {}
@@ -407,7 +455,9 @@ local function State(scope: Scope, bridge: Bridge)
 					table.insert(list, {
 						Id = insert.Id,
 						Effect = insert.Effect,
-						Instance = folder and folder:FindFirstChild(insert.Id),
+						Instance = if isSource
+							then firstCopy[insert.Id]
+							else folder and folder:FindFirstChild(insert.Id),
 						AddedBy = insert.AddedBy,
 						HeldBy = if isHeld(layers, editing, insert.AddedBy) then insert.AddedBy else nil,
 						HeldProps = heldProps,

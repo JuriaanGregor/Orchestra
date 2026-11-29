@@ -6,17 +6,23 @@
 	Everything it changes is live only: it lasts until the playtest stops.
 ]]
 
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 
 local Fusion = require(script.Parent.DevPackages.Fusion)
 local Palette = require(script.Palette)
 local Taps = require(script.Taps)
 local State = require(script.State)
+local Locate = require(script.Locate)
 local ChannelStrip = require(script.Components.ChannelStrip)
 local InsideView = require(script.Components.InsideView)
 local Dependencies = require(script.Parent.Dependencies)
 local volume = Dependencies.volume
+local ids = Dependencies.ids
 local TestHooks = require(script.Parent.TestHooks)
+local PendingTags = require(script.Parent.PendingTags)
+local Sources = require(script.Parent.Orchestra.Sources)
+local paths = require(script.Parent.Util.paths)
 
 local Children = Fusion.Children
 local Child = Fusion.Child
@@ -65,6 +71,19 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 	end)
 
 	local state = State(scope, bridge)
+
+	-- Locate: marks a source's copies in the 3D view. `locating` is what's marked, for the keys that light up
+	local locate = Locate.new(state.Copies)
+	local locating = scope:Value(nil :: Locate.Target?)
+	table.insert(
+		scope,
+		locate:OnChanged(function(target)
+			locating:set(target)
+		end)
+	)
+	table.insert(scope, function()
+		locate:Destroy()
+	end)
 
 	-- Fader drags. While dragging, the mouse position is read from the widget every frame, so the fader follows
 	-- smoothly whether or not move events arrive. A transparent layer covers the widget during the drag to catch the
@@ -184,6 +203,52 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 		return reading
 	end
 
+	-- One reading for several taps (every copy of a source): power summed, the highest peak, Pk if any copy lights it
+	local function readingOfMany(
+		innerScope: Scope,
+		tapPoints: { Fusion.StateObject<Instance> }
+	): Fusion.Value<Taps.Reading>
+		local reading = innerScope:Value({ Rms = -math.huge, Peak = -math.huge, PeakLit = false } :: Taps.Reading)
+		local latest: { [number]: Taps.Reading } = {}
+		local stops: { [number]: () -> () } = {}
+		for index, tap in tapPoints do
+			local function attach()
+				if stops[index] then
+					stops[index]()
+				end
+				stops[index] = taps:listen(Fusion.peek(tap), function(value)
+					latest[index] = value
+				end)
+			end
+			attach()
+			table.insert(innerScope, innerScope:Observer(tap):onChange(attach))
+		end
+		table.insert(
+			innerScope,
+			RunService.Heartbeat:Connect(function()
+				local power, peak, lit = 0, -math.huge, false
+				for _, value in latest do
+					if value.Rms > -math.huge then
+						power += 10 ^ (value.Rms / 10)
+					end
+					peak = math.max(peak, value.Peak)
+					lit = lit or value.PeakLit
+				end
+				reading:set({
+					Rms = if power > 0 then 10 * math.log10(power) else -math.huge,
+					Peak = peak,
+					PeakLit = lit,
+				})
+			end)
+		)
+		table.insert(innerScope, function()
+			for _, stop in stops do
+				stop()
+			end
+		end)
+		return reading
+	end
+
 	-- What's selected (a bus, Main, or a source's stream), which mix the Inputs view shows (nil: all buses), and what
 	-- the scribble strips' middle line shows
 	local selected = scope:Value(nil :: any)
@@ -214,12 +279,17 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 			return
 		end
 		local roots = {}
+		local idChanged = false
 		for _, source in list do
+			local before = sourceInfo[source.Root]
+			if before and before.SourceId ~= source.SourceId then
+				idChanged = true
+			end
 			sourceInfo[source.Root] = source
 			table.insert(roots, source.Root)
 		end
 		local current = Fusion.peek(sourceRoots)
-		local same = #current == #roots
+		local same = #current == #roots and not idChanged
 		if same then
 			for index, root in roots do
 				if current[index] ~= root then
@@ -305,6 +375,125 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 			HeldBy = state.HeldBy(innerScope, key),
 			Master = true,
 			LayoutOrder = if isMain then 1000 else index,
+		})
+	end
+
+	-- The Inputs view's strips: one per source ID (every copy of a tagged sound), one per untagged source
+	type Entry = { Key: any, Roots: { Instance }, Copies: number, Space: string }
+	local function entriesOf(roots: { Instance }): { Entry }
+		local list: { Entry } = {}
+		local byId: { [string]: Entry } = {}
+		local counted: { [Instance]: boolean } = {}
+		for _, root in roots do
+			local info = sourceInfo[root]
+			local id = info and info.SourceId
+			if id then
+				local entry: Entry = byId[id] or { Key = id, Roots = {}, Copies = 0, Space = info.Space }
+				if not byId[id] then
+					byId[id] = entry
+					table.insert(list, entry)
+				end
+				table.insert(entry.Roots, root)
+				-- A tagged emitter fed by several streams is still one copy
+				local copy = info.Copy or root
+				if not counted[copy] then
+					counted[copy] = true
+					entry.Copies += 1
+				end
+				if info.Space == "3D" then
+					entry.Space = "3D"
+				end
+			else
+				table.insert(
+					list,
+					{ Key = root, Roots = { root }, Copies = 1, Space = if info then info.Space else "2D" }
+				)
+			end
+		end
+		return list
+	end
+
+	-- What the desk calls a source ID: the name a preset gives it, or the ID's own name
+	local function sourceName(use: Fusion.Use, id: string): string
+		local engineState = use(state.Engine)
+		local gain = engineState and engineState.Mix and engineState.Mix.Sources and engineState.Mix.Sources[id]
+		return (gain and gain.Name) or string.match(id, "^(.-)%-") or id
+	end
+
+	local function idStrip(innerScope: Scope, entry: Entry, bus: string, index: number)
+		local id = entry.Key :: string
+		local decibels = state.FaderDecibels(id)
+		local flags = state.Flags(innerScope, id)
+		local color = Palette.BusColor(busIndex(bus))
+		local name = innerScope:Computed(function(use)
+			return sourceName(use, id)
+		end)
+		local tapPoints = {}
+		for _, root in entry.Roots do
+			table.insert(tapPoints, state.SourceTap(innerScope, root))
+		end
+		return ChannelStrip(innerScope, {
+			Scribble = {
+				Number = string.format("%s %02d", string.upper(string.sub(bus, 1, 2)), index),
+				Name = name,
+				Line = innerScope:Computed(function(use)
+					local mode = use(displayMode)
+					if mode == "Level" then
+						return faderText(use(decibels))
+					elseif mode == "Source" then
+						return id
+					end
+					return string.format(
+						"%d %s · %s",
+						entry.Copies,
+						if entry.Copies == 1 then "copy" else "copies",
+						entry.Space
+					)
+				end),
+				Destination = "→ " .. string.upper(bus),
+				Badges = { "×" .. entry.Copies, entry.Space },
+				Color = color,
+				Changed = false,
+			},
+			Reading = readingOfMany(innerScope, tapPoints),
+			Decibels = decibels,
+			OnFader = function(value)
+				state.SetFader(id, value)
+			end,
+			Drag = drag,
+			Muted = innerScope:Computed(function(use)
+				return use(flags).Muted
+			end),
+			Soloed = innerScope:Computed(function(use)
+				return use(flags).Soloed
+			end),
+			SoloMuted = innerScope:Computed(function(use)
+				return use(flags).SoloMuted
+			end),
+			Selected = innerScope:Computed(function(use)
+				return use(selected) == id
+			end),
+			OnMute = function()
+				state.ToggleMute(id)
+			end,
+			OnSolo = function()
+				state.ToggleSolo(id)
+			end,
+			OnSelect = function()
+				selected:set(if Fusion.peek(selected) == id then nil else id)
+			end,
+			FxLabel = "FX",
+			OnLocate = if entry.Space == "3D"
+				then function()
+					locate:Toggle({ Id = id, Name = Fusion.peek(name), Color = color })
+				end
+				else nil,
+			Locating = innerScope:Computed(function(use)
+				local target = use(locating)
+				return target ~= nil and target.Id == id and target.CopyId == nil
+			end),
+			HeldBy = state.HeldBy(innerScope, id),
+			LayoutOrder = index,
 		})
 	end
 
@@ -424,8 +613,12 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 		end
 
 		local roots = use(sourceRoots)
-		for index, root in roots do
-			table.insert(children, sourceStrip(innerScope, root, bus, index))
+		for index, entry in entriesOf(roots) do
+			if typeof(entry.Key) == "string" then
+				table.insert(children, idStrip(innerScope, entry, bus, index))
+			else
+				table.insert(children, sourceStrip(innerScope, entry.Key, bus, index))
+			end
 		end
 		if #roots == 0 then
 			table.insert(
@@ -451,6 +644,41 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 		return children
 	end)
 
+	--[[
+		Assign ID: gives an untagged source a source ID, a new one or one already on its bus (it joins as a copy).
+		It's tagged here, live, so the mix and the desk follow it straight away; and it's kept for edit mode (PendingTags),
+		since the playtest's tag is lost at Stop. There, Review or Apply automatically puts it on the same sound.
+	]]
+	local registry = Sources.new() :: any
+	local function assignId(root: Instance, joinId: string?): string
+		local info = sourceInfo[root]
+		local name = if info then info.Name else root.Name
+		local id = joinId or registry:NewId(name)
+		registry:Tag(root, id)
+
+		local player = Players.LocalPlayer
+		local playPath = paths.pathOf(root)
+		if playPath then
+			local editPath = paths.toEdit(playPath, if player then player.Name else "")
+			PendingTags.put(plugin, PendingTags.entry(id, editPath, root.ClassName, name))
+		end
+
+		refreshSources()
+		selected:set(id)
+		return id
+	end
+
+	-- The source IDs on the current mix, to join
+	local function joinIds(): { { Id: string, Name: string } }
+		local list = {}
+		for _, entry in entriesOf(Fusion.peek(sourceRoots)) do
+			if typeof(entry.Key) == "string" then
+				table.insert(list, { Id = entry.Key, Name = sourceName(Fusion.peek :: any, entry.Key) })
+			end
+		end
+		return list
+	end
+
 	-- The strips pinned on the right, always in view: the selected bus's master (in a mix), then Main
 	local pinnedStrips = scope:Computed(function(use, innerScope: Scope): Fusion.Child
 		local names = use(state.BusNames)
@@ -469,7 +697,7 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 
 	-- How many strips the scrolling area holds, for the left panel
 	local entryCount = scope:Computed(function(use): number
-		return if use(mix) then #use(sourceRoots) else #use(state.BusNames)
+		return if use(mix) then #entriesOf(use(sourceRoots)) else #use(state.BusNames)
 	end)
 
 	-- Where the scrolling area is, and how wide, so the left panel can say what's on screen and page through it
@@ -517,7 +745,24 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 		end
 		local names = Fusion.peek(state.BusNames)
 		local strip, kind, name, bus, color
-		if typeof(target) == "Instance" then
+		if typeof(target) == "string" and ids.isValid(target) then
+			bus = Fusion.peek(mix)
+			if not bus then
+				return nil
+			end
+			local entries = entriesOf(Fusion.peek(sourceRoots))
+			local found: Entry = { Key = target, Roots = {}, Copies = 0, Space = "2D" }
+			local index = 1
+			for position, entry in entries do
+				if entry.Key == target then
+					found, index = entry, position
+				end
+			end
+			strip = idStrip(innerScope, found, bus, index)
+			color = Palette.BusColor(busIndex(bus))
+			-- Read once: following the engine here would rebuild the view on every mix change
+			kind, name = "Source", sourceName(Fusion.peek :: any, target)
+		elseif typeof(target) == "Instance" then
 			local info = sourceInfo[target]
 			bus = Fusion.peek(mix)
 			if not info or not bus then
@@ -544,6 +789,14 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 				Name = name,
 				Bus = bus,
 				Color = color,
+				Locate = locate,
+				Locating = locating,
+				OnAssignId = if kind == "Channel"
+					then function(joinId: string?)
+						assignId(target, joinId)
+					end
+					else nil,
+				JoinIds = if kind == "Channel" then joinIds() else nil,
 				OnBack = function()
 					selected:set(nil)
 				end,
@@ -1109,6 +1362,33 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 			RemoveInsert = function(id: string)
 				state.RemoveInsert(Fusion.peek(selected), id)
 				return true
+			end,
+			-- Assign ID on a source by name: a new ID, or joins `joinId`. Returns the ID
+			AssignId = function(name: string, joinId: string?)
+				for _, root in Fusion.peek(sourceRoots) do
+					if sourceInfo[root].Name == name and not sourceInfo[root].SourceId then
+						return assignId(root, joinId)
+					end
+				end
+				error("No untagged source called " .. name, 0)
+			end,
+			-- The Inputs view's strips: a source ID or a source's name, and how many copies each stands for
+			Entries = function()
+				local list = {}
+				for _, entry in entriesOf(Fusion.peek(sourceRoots)) do
+					local key = if typeof(entry.Key) == "string" then entry.Key else sourceInfo[entry.Key].Name
+					table.insert(list, { Key = key, Copies = entry.Copies, Roots = #entry.Roots, Space = entry.Space })
+				end
+				return list
+			end,
+			-- Locates every copy of a source ID, or one copy; nil turns it off. Returns how many copies are marked
+			Locate = function(id: string?, copyId: string?)
+				if id then
+					locate:Set({ Id = id, CopyId = copyId, Name = id, Color = colors.Locate })
+				else
+					locate:Set(nil)
+				end
+				return locate:Count()
 			end,
 			Paging = function()
 				return Fusion.peek(paging)

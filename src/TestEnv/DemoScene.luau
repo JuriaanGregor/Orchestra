@@ -7,6 +7,11 @@
 
 	Silent placeholder sources on SFX (3D), UI (2D) and Dialogue (text to speech) give the Orchestra Desk's Inputs view
 	something to list on more than one bus.
+
+	Source IDs (see Orchestra.Sources), for trying the desk's source strips, Copies list and Locate:
+	- Theme-KTRMN: the music stream above. It plays, so its meters and "as heard" levels are real
+	- Footsteps-KAFMR: the Footsteps placeholder
+	- Torch-BDFHW: four silent torches around the origin, all copies of one source
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -95,6 +100,7 @@ local function DemoScene(engine: any)
 		Name = "FootstepsEmitter",
 	})
 	footsteps.Routing:WireTo(footstepsEmitter.In)
+	engine.Sources:Tag(footsteps.Stream.Instance, "Footsteps-KAFMR")
 
 	if engine.Inserts.UI then
 		local click = trove:Construct(engine.Layer, Enums.Stream.Player, engine.Inserts.UI.Instance, { Name = "Click" })
@@ -108,6 +114,25 @@ local function DemoScene(engine: any)
 		Name = "NarratorEmitter",
 	})
 	narrator.Routing:WireTo(narratorEmitter.In)
+
+	-- The music is one source: one stream, heard through two emitters
+	engine.Sources:Tag(audioLayer.Stream.Instance, "Theme-KTRMN")
+
+	-- Four silent torches, copies of one source: one strip on the desk, four places in the world
+	for index, offset in
+		{ Vector3.new(16, 0, 16), Vector3.new(-16, 0, 16), Vector3.new(-16, 0, -16), Vector3.new(16, 0, -16) }
+	do
+		local torchPart = trove:Add(createPart("Torch" .. index, Vector3.new(0, 3, 0) + offset, 0))
+		torchPart.Size = Vector3.new(1, 3, 1)
+		torchPart.Color = Color3.fromRGB(255, 140, 40)
+		local torch = trove:Construct(engine.Layer, Enums.Stream.Player, torchPart, { Name = "Torch" })
+		local torchEmitter = trove:Construct(engine.Output, Enums.Output.Emitter, torchPart, {
+			AudioInteractionGroup = "SFX",
+			Name = "TorchEmitter",
+		})
+		torch.Routing:WireTo(torchEmitter.In)
+		engine.Sources:Tag(torch.Stream.Instance, "Torch-BDFHW")
+	end
 
 	-- Play the Stream connected to the AudioLayer
 	audioLayer.Stream:Play()

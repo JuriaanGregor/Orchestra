@@ -2,25 +2,33 @@
 --[[
 	The Review view (edit mode): the scenes stored during playtests, each with what Publish would change in its
 	module, and Publish / Discard. Like checking the scene list after a tech rehearsal before saving the show file.
+
+	Below them, the source IDs assigned on the desk during playtests, each with where it goes in the place, and Apply /
+	Discard. A sound the game creates itself can't be tagged here: its card shows the line to add to the game's code.
 ]]
 
 -- Required directly, not through Dependencies, so its types come along
 local Fusion = require(script.Parent.Parent.DevPackages.Fusion)
 
 local PendingStores = require(script.Parent.Parent.PendingStores)
+local PendingTags = require(script.Parent.Parent.PendingTags)
+local Tagging = require(script.Parent.Parent.Tagging)
 local Publish = require(script.Parent.Parent.Publish)
 local paths = require(script.Parent.Parent.Util.paths)
 local ThemeModule = require(script.Parent.Theme)
+local Widgets = require(script.Parent.Widgets)
 
 local Children = Fusion.Children
 local Child = Fusion.Child
-local OnEvent = Fusion.OnEvent
 
 type Scope = Fusion.Scope<typeof(Fusion)>
 type Theme = ThemeModule.Theme
 
+local Label = Widgets.Label
+local Button = Widgets.Button
+local List = Widgets.List
+
 local Color = Enum.StudioStyleGuideColor
-local Modifier = Enum.StudioStyleGuideModifier
 
 export type Props = {
 	Theme: Theme,
@@ -32,6 +40,10 @@ export type Props = {
 	OnPublishAll: () -> (),
 	-- The last error or result, shown at the top
 	Notice: Fusion.StateObject<string?>,
+	-- Source IDs assigned on the desk during playtests
+	Tags: Fusion.StateObject<{ PendingTags.Entry }>,
+	OnApplyTag: (entry: PendingTags.Entry, force: boolean) -> (),
+	OnDiscardTag: (entry: PendingTags.Entry) -> (),
 }
 
 local function ago(timestamp: number): string
@@ -51,91 +63,6 @@ local function kindLabel(entry: PendingStores.Entry): string
 		return "Update"
 	end
 	return if entry.Definition.Device then "New " .. entry.Definition.Device .. " preset" else "New snapshot"
-end
-
-local function Label(
-	scope: Scope,
-	theme: Theme,
-	props: {
-		Text: any,
-		Color: any?,
-		Font: Font?,
-		Size: number?,
-		LayoutOrder: number?,
-		Width: UDim?,
-		Align: Enum.TextXAlignment?,
-		Wrap: boolean?,
-	}
-)
-	return scope:New("TextLabel")({
-		BackgroundTransparency = 1,
-		LayoutOrder = props.LayoutOrder,
-		Size = UDim2.new(props.Width or UDim.new(1, 0), UDim.new(0, 0)),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		Text = props.Text,
-		TextColor3 = props.Color or theme.Color(Color.MainText),
-		FontFace = props.Font or theme.Fonts.Body,
-		TextSize = props.Size or theme.TextSize.Body,
-		TextXAlignment = props.Align or Enum.TextXAlignment.Left,
-		TextWrapped = if props.Wrap == nil then true else props.Wrap,
-		TextTruncate = if props.Wrap == false then Enum.TextTruncate.AtEnd else Enum.TextTruncate.None,
-	})
-end
-
-local function Button(
-	scope: Scope,
-	theme: Theme,
-	props: {
-		Text: string,
-		Primary: boolean?,
-		LayoutOrder: number?,
-		OnActivated: () -> (),
-	}
-)
-	local hovering = scope:Value(false)
-	local style = if props.Primary then Color.DialogMainButton else Color.Button
-	local textStyle = if props.Primary then Color.DialogMainButtonText else Color.ButtonText
-
-	return scope:New("TextButton")({
-		LayoutOrder = props.LayoutOrder,
-		AutoButtonColor = false,
-		Size = UDim2.fromOffset(0, theme.ButtonHeight),
-		AutomaticSize = Enum.AutomaticSize.X,
-		BackgroundColor3 = scope:Computed(function(use)
-			return use(theme.Color(style, if use(hovering) then Modifier.Hover else Modifier.Default))
-		end),
-		Text = props.Text,
-		TextColor3 = theme.Color(textStyle),
-		FontFace = theme.Fonts.Bold,
-		TextSize = theme.TextSize.Body,
-
-		[OnEvent("MouseEnter")] = function()
-			hovering:set(true)
-		end,
-		[OnEvent("MouseLeave")] = function()
-			hovering:set(false)
-		end,
-		[OnEvent("Activated")] = props.OnActivated,
-
-		[Children] = Child({
-			scope:New("UICorner")({ CornerRadius = theme.Corner }),
-			scope:New("UIPadding")({ PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }),
-			scope:New("UIStroke")({
-				ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-				Color = theme.Color(Color.ButtonBorder),
-				Transparency = if props.Primary then 1 else 0,
-			}),
-		}),
-	})
-end
-
-local function List(scope: Scope, gap: number, horizontal: boolean?)
-	return scope:New("UIListLayout")({
-		FillDirection = if horizontal then Enum.FillDirection.Horizontal else Enum.FillDirection.Vertical,
-		Padding = UDim.new(0, gap),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-		VerticalAlignment = if horizontal then Enum.VerticalAlignment.Center else Enum.VerticalAlignment.Top,
-	})
 end
 
 -- One before/after row: the path on the left, the values on the right
@@ -338,6 +265,153 @@ local function EntryCard(scope: Scope, props: Props, entry: PendingStores.Entry,
 	})
 end
 
+local function TagCard(scope: Scope, props: Props, entry: PendingTags.Entry, order: number)
+	local theme = props.Theme
+
+	local inspection = scope:Computed(function(use)
+		use(props.Revision)
+		return Tagging.inspect(entry)
+	end)
+
+	return scope:New("Frame")({
+		Name = entry.SourceId,
+		LayoutOrder = order,
+		Size = UDim2.fromScale(1, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = theme.Color(Color.InputFieldBackground),
+
+		[Children] = Child({
+			scope:New("UICorner")({ CornerRadius = theme.Corner }),
+			scope:New("UIStroke")({ Color = theme.Color(Color.Border) }),
+			scope:New("UIPadding")({
+				PaddingTop = UDim.new(0, theme.Padding),
+				PaddingBottom = UDim.new(0, theme.Padding),
+				PaddingLeft = UDim.new(0, theme.Padding),
+				PaddingRight = UDim.new(0, theme.Padding),
+			}),
+			List(scope, theme.Gap),
+
+			scope:New("Frame")({
+				Name = "Title",
+				LayoutOrder = 1,
+				BackgroundTransparency = 1,
+				Size = UDim2.fromScale(1, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				[Children] = Child({
+					List(scope, 8, true),
+					Label(scope, theme, {
+						Text = entry.Name,
+						Font = theme.Fonts.Bold,
+						Size = theme.TextSize.Title,
+						Width = UDim.new(0, 0),
+						Wrap = false,
+						LayoutOrder = 1,
+					}),
+					Label(scope, theme, {
+						Text = entry.SourceId,
+						Font = theme.Fonts.Mono,
+						Color = theme.Color(Color.SubText),
+						Width = UDim.new(0, 0),
+						Wrap = false,
+						LayoutOrder = 2,
+					}),
+					Label(scope, theme, {
+						Text = "Assigned " .. ago(entry.StoredAt),
+						Color = theme.Color(Color.DimmedText),
+						Size = theme.TextSize.Small,
+						Width = UDim.new(0, 0),
+						Wrap = false,
+						LayoutOrder = 3,
+					}) :: any,
+				}),
+			}),
+
+			Label(scope, theme, {
+				Text = paths.format(entry.Path) .. "  (" .. entry.ClassName .. ")",
+				Color = theme.Color(Color.SubText),
+				Size = theme.TextSize.Small,
+				LayoutOrder = 2,
+			}),
+
+			scope:Computed(function(use, innerScope: Scope): Fusion.Child?
+				local message = use(inspection).Message
+				if not message then
+					return nil
+				end
+				return Label(innerScope, theme, {
+					Text = "⚠ " .. message,
+					Color = theme.Color(Color.WarningText),
+					LayoutOrder = 3,
+				})
+			end),
+
+			-- The line to add for a sound the game creates, selectable so it can be copied
+			scope:Computed(function(use, innerScope: Scope): Fusion.Child?
+				local line = use(inspection).CodeLine
+				if not line then
+					return nil
+				end
+				return innerScope:New("TextBox")({
+					Name = "CodeLine",
+					LayoutOrder = 4,
+					Size = UDim2.new(1, 0, 0, theme.ButtonHeight),
+					BackgroundColor3 = theme.Color(Color.MainBackground),
+					Text = line,
+					TextEditable = false,
+					ClearTextOnFocus = false,
+					TextColor3 = theme.Color(Color.MainText),
+					FontFace = theme.Fonts.Mono,
+					TextSize = theme.TextSize.Small,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					[Children] = Child({
+						innerScope:New("UICorner")({ CornerRadius = theme.Corner }),
+						innerScope:New("UIPadding")({ PaddingLeft = UDim.new(0, 6) }),
+					}),
+				})
+			end),
+
+			scope:New("Frame")({
+				Name = "Actions",
+				LayoutOrder = 5,
+				BackgroundTransparency = 1,
+				Size = UDim2.new(1, 0, 0, theme.ButtonHeight),
+				[Children] = Child({
+					List(scope, theme.Gap, true),
+					scope:Computed(function(use, innerScope: Scope): Fusion.Child?
+						local current = use(inspection)
+						if current.Status == "Ready" or current.Status == "Done" then
+							return Button(innerScope, theme, {
+								Text = "Apply",
+								Primary = true,
+								LayoutOrder = 1,
+								OnActivated = function()
+									props.OnApplyTag(entry, false)
+								end,
+							})
+						elseif current.Forceable then
+							return Button(innerScope, theme, {
+								Text = "Apply anyway",
+								LayoutOrder = 1,
+								OnActivated = function()
+									props.OnApplyTag(entry, true)
+								end,
+							})
+						end
+						return nil
+					end),
+					Button(scope, theme, {
+						Text = "Discard",
+						LayoutOrder = 2,
+						OnActivated = function()
+							props.OnDiscardTag(entry)
+						end,
+					}),
+				}),
+			}),
+		}),
+	})
+end
+
 local function ReviewView(scope: Scope, props: Props)
 	local theme = props.Theme
 
@@ -345,6 +419,16 @@ local function ReviewView(scope: Scope, props: Props)
 		local list = {}
 		for _, entry in use(props.Entries) do
 			if PendingStores.isThisPlace(entry) then
+				table.insert(list, entry)
+			end
+		end
+		return list
+	end)
+
+	local tagsHere = scope:Computed(function(use)
+		local list = {}
+		for _, entry in use(props.Tags) do
+			if PendingTags.isThisPlace(entry) then
 				table.insert(list, entry)
 			end
 		end
@@ -412,7 +496,7 @@ local function ReviewView(scope: Scope, props: Props)
 			end),
 
 			scope:Computed(function(use, innerScope: Scope): Fusion.Child?
-				if #use(here) > 0 then
+				if #use(here) > 0 or #use(tagsHere) > 0 then
 					return nil
 				end
 				return Label(innerScope, theme, {
@@ -424,6 +508,25 @@ local function ReviewView(scope: Scope, props: Props)
 
 			scope:ForPairs(here, function(_use, innerScope: Scope, index: number, entry: PendingStores.Entry)
 				return index, EntryCard(innerScope, props, entry, 10 + index)
+			end),
+
+			scope:Computed(function(use, innerScope: Scope): Fusion.Child?
+				local count = #use(tagsHere)
+				if count == 0 then
+					return nil
+				end
+				return Label(innerScope, theme, {
+					Text = if count == 1
+						then "1 source ID from playtests"
+						else string.format("%d source IDs from playtests", count),
+					Font = theme.Fonts.Bold,
+					Size = theme.TextSize.Title,
+					LayoutOrder = 1000,
+				})
+			end),
+
+			scope:ForPairs(tagsHere, function(_use, innerScope: Scope, index: number, entry: PendingTags.Entry)
+				return index, TagCard(innerScope, props, entry, 1000 + index)
 			end),
 		}),
 	})
