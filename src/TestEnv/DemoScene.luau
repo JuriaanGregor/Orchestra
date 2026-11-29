@@ -109,44 +109,6 @@ local function DemoScene(engine: any)
 	})
 	narrator.Routing:WireTo(narratorEmitter.In)
 
-	-- Twenty more silent placeholders on SFX, so the desk's Inputs view has more sources than fit on one page:
-	-- every other one through a 3D emitter, the rest wired straight into the bus (2D)
-	local sfxNames = {
-		"Sword swing",
-		"Shield block",
-		"Explosion",
-		"Door creak",
-		"Coin pickup",
-		"Jump",
-		"Land",
-		"Splash",
-		"Glass break",
-		"Arrow",
-		"Bow draw",
-		"Chest open",
-		"Lever",
-		"Bell",
-		"Thunder",
-		"Fire crackle",
-		"Engine",
-		"Horn",
-		"Alarm",
-		"Pop",
-	}
-	local sfxRack = trove:Add(createPart("SfxRack", Vector3.new(0, 4, 24), 1))
-	for index, name in sfxNames do
-		local placeholder = trove:Construct(engine.Layer, Enums.Stream.Player, sfxRack, { Name = name })
-		if index % 2 == 1 then
-			local emitter = trove:Construct(engine.Output, Enums.Output.Emitter, sfxRack, {
-				AudioInteractionGroup = "SFX",
-				Name = name .. " emitter",
-			})
-			placeholder.Routing:WireTo(emitter.In)
-		elseif engine.Inserts.SFX then
-			placeholder.Routing:WireTo(engine.Inserts.SFX.In)
-		end
-	end
-
 	-- Play the Stream connected to the AudioLayer
 	audioLayer.Stream:Play()
 
