@@ -27,6 +27,10 @@ export type Source = {
 	Emitters: { AudioEmitter },
 }
 
+-- Instance require: Jest 3.10 doesn't support require-by-string, and discover.spec loads this module
+local trace = require(script.Parent.trace)
+local rootsOf = trace.rootsOf
+
 local KINDS: { [string]: Kind } = {
 	AudioPlayer = "Player",
 	AudioDeviceInput = "Mic input",
@@ -35,53 +39,6 @@ local KINDS: { [string]: Kind } = {
 
 -- Names Roblox gives new instances: a source called this shows its parent's name instead
 local DEFAULT_NAMES = { AudioPlayer = true, AudioDeviceInput = true, AudioTextToSpeech = true }
-
-local function inputPins(instance: Instance): { string }
-	local ok, pins = pcall(function()
-		return (instance :: any):GetInputPins()
-	end)
-	return if ok and typeof(pins) == "table" then pins else {}
-end
-
-local function wiresInto(instance: Instance, pin: string): { Wire }
-	local ok, wires = pcall(function()
-		return (instance :: any):GetConnectedWires(pin)
-	end)
-	return if ok and typeof(wires) == "table" then wires else {}
-end
-
--- The streams that feed `start`, walking back along every input wire. `skip` is left out (the bus's own listener)
-local function rootsOf(start: Instance, skip: Instance?): { Instance }
-	local roots: { Instance } = {}
-	local visited: { [Instance]: boolean } = {}
-
-	local function walk(instance: Instance)
-		if visited[instance] or instance == skip then
-			return
-		end
-		visited[instance] = true
-
-		if KINDS[instance.ClassName] then
-			table.insert(roots, instance)
-			return
-		end
-		if instance:IsA("AudioListener") then
-			return
-		end
-
-		for _, pin in inputPins(instance) do
-			for _, wire in wiresInto(instance, pin) do
-				local source = wire.SourceInstance
-				if source then
-					walk(source)
-				end
-			end
-		end
-	end
-
-	walk(start)
-	return roots
-end
 
 local function displayName(root: Instance): string
 	if DEFAULT_NAMES[root.Name] and root.Parent then

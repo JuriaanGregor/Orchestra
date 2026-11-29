@@ -9,12 +9,14 @@
 	  Buses / Main / Transition that turn one into the other. That is what Store writes: only what differs from the
 	  parent, so Mobile stays a small override of Base. A value the parent chain doesn't set is kept even when it
 	  equals the default, since a lower layer can set it to something else.
+	- A chain key is a bus name, "Main", or a source ID (`Footsteps-KAFMR`): bus names can't look like one.
 	- isHeld tells whether a value set by `source` overrides the edit target, so editing it there would change
 	  nothing you can hear.
 ]]
 
--- Instance require: Jest 3.10 doesn't support require-by-string, and edit.spec loads this module
+-- Instance requires: Jest 3.10 doesn't support require-by-string, and edit.spec loads this module
 local resolve = require(script.Parent.resolve)
+local ids = require(script.Parent.Parent.Sources.ids)
 
 type Definition = resolve.Definition
 type Gain = resolve.Gain
@@ -27,6 +29,7 @@ export type Changes = {
 	Transition: resolve.Transition?,
 	Buses: { [string]: Gain }?,
 	Main: Gain?,
+	Sources: { [string]: Gain }?,
 }
 
 -- The chain key for the Main layer; anything else is a bus name
@@ -45,11 +48,25 @@ local function same(a: any, b: any): boolean
 	return a == b
 end
 
+-- Whether a chain key names a source (by its source ID) rather than a bus or Main
+local function isSource(chain: string): boolean
+	return ids.isValid(chain)
+end
+
 local function gainOf(definition: Definition, chain: string): Gain
 	if chain == MAIN then
 		local main = definition.Main or {}
 		definition.Main = main
 		return main
+	end
+
+	if isSource(chain) then
+		local sources = definition.Sources or {}
+		definition.Sources = sources
+
+		local gain = sources[chain] or {}
+		sources[chain] = gain
+		return gain
 	end
 
 	local buses = definition.Buses or {}
@@ -83,6 +100,12 @@ end
 
 local function setVolume(definition: Definition, chain: string, volume: number)
 	gainOf(definition, chain).Volume = volume
+end
+
+-- Sets the name the desk shows for a source; nil takes this preset's name off
+local function setSourceName(definition: Definition, id: string, name: string?)
+	assert(isSource(id), string.format("'%s' isn't a source ID", id))
+	gainOf(definition, id).Name = name
 end
 
 -- `chain` nil sets the preset's own Transition; a bus name or Main sets that bus's
@@ -290,6 +313,11 @@ end
 local function diffGain(parent: ResolvedGain, target: ResolvedGain): Gain?
 	local gain: Gain = {}
 
+	-- Sources only; buses never have a Name
+	if target.Sources.Name ~= nil and (parent.Sources.Name == nil or parent.Name ~= target.Name) then
+		gain.Name = target.Name
+	end
+
 	if target.Sources.Volume ~= nil and (parent.Sources.Volume == nil or not same(parent.Volume, target.Volume)) then
 		gain.Volume = target.Volume
 	end
@@ -302,6 +330,17 @@ local function diffGain(parent: ResolvedGain, target: ResolvedGain): Gain?
 	gain.Transition = diffTransition(parent.BusTransition :: any, target.BusTransition :: any)
 
 	return if next(gain) then gain else nil
+end
+
+-- A source no layer mentions: what diff compares a new one with
+local function untouched(): ResolvedGain
+	return {
+		Volume = 1,
+		Inserts = {},
+		Transition = { Time = 0.5 },
+		Sources = { Transition = {} },
+		BusTransition = {},
+	}
 end
 
 -- The changes that turn `parent` into `target`, both resolved over the same buses. For Store, `parent` is the preset's
@@ -327,6 +366,18 @@ local function diff(parent: Resolved, target: Resolved): Changes
 	end
 
 	changes.Main = diffGain(parent.Main, target.Main)
+
+	-- A source the parent doesn't mention is compared with an untouched one
+	local sources: { [string]: Gain } = {}
+	for id, gain in target.Sources do
+		local changed = diffGain(parent.Sources[id] or untouched(), gain)
+		if changed then
+			sources[id] = changed
+		end
+	end
+	if next(sources) then
+		changes.Sources = sources
+	end
 
 	return changes
 end
@@ -362,7 +413,9 @@ end
 
 return table.freeze({
 	MAIN = MAIN,
+	isSource = isSource,
 	setVolume = setVolume,
+	setSourceName = setSourceName,
 	setTransition = setTransition,
 	setInsertProp = setInsertProp,
 	addInsert = addInsert,

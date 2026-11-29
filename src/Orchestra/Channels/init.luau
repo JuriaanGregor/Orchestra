@@ -10,12 +10,23 @@ local Trove = Dependencies.Trove
 
 -- Import > Package
 local Channel = require("./Components/Channel")
+local trace = require("@self/trace")
+local ids = require("./Sources/ids")
 
 -- How long a mute or unmute takes, so it doesn't click
 local MUTE_TIME = 0.03
 
 local MAIN = "Main"
 
+-- How often, and how far apart, a copy whose bus can't be found yet is tried again: the game may wire it a moment
+-- after it appears
+local RETRIES = 30
+local RETRY_INTERVAL = 0.1
+
+-- Each source channel's key for the chain state Presets keeps
+local nextKey = 0
+
+-- A bus name, "Main", a source ID (every copy of that source), or a channel's stream
 export type Target = string | Instance
 
 --[=[
@@ -34,7 +45,16 @@ export type Target = string | Instance
 	  other sources are adopted first, so they have a mute stage.
 	- Several solos add up. Mute and solo-mute are kept apart, so clearing a solo brings back exactly what was muted.
 
-	A target is a bus name, `"Main"`, or a channel's stream (its `Root`).
+	A target is a bus name, `"Main"`, a source ID (every copy of that source, now and later), or a channel's stream
+	(its `Root`). Muting or soloing a source ID adopts its copies, and copies that appear later follow it.
+
+	**Source channels.** A tagged sound (see [Sources]) whose source ID the mix sets is adopted by itself when it
+	appears, and its channel plays that source's mix, see [Presets]. A tagged stream is adopted as itself; a tagged
+	emitter as each stream feeding it that has no source ID of its own. Its bus is found by following its wires, so a
+	copy the game wires a moment later is picked up then. When the copy goes, its channel goes; if the source leaves
+	the mix, its channels go back to how the game made them.
+
+	A channel's stream leaving the game removes the channel, source or not.
 ]=]
 
 --[=[
@@ -56,6 +76,12 @@ function Channels.new(engine: any)
 	self._order = {} :: { any }
 	self._muted = {} :: { [Target]: boolean }
 	self._soloed = {} :: { [Target]: boolean }
+	-- Per channel stream, what removes the channel when the stream leaves the game
+	self._rootConnections = {} :: { [Instance]: RBXScriptConnection }
+	-- The channels made for each copy of a source (a tagged emitter can have several streams)
+	self._copyChannels = {} :: { [Instance]: { any } }
+	-- Copies waiting for their bus to be found
+	self._pending = {} :: { [Instance]: boolean }
 
 	local changed = self._trove:Add(Instance.new("BindableEvent"))
 	self._changedEvent = changed
@@ -116,6 +142,12 @@ function Channels:Adopt(root: Instance, props: { Bus: string, Name: string?, Cha
 	table.insert(self._order, channel)
 	self._trove:Add(channel)
 
+	self._rootConnections[root] = root.AncestryChanged:Connect(function()
+		if not root:IsDescendantOf(game) then
+			self:_remove(root)
+		end
+	end)
+
 	-- The channel may need muting straight away, under someone else's solo
 	self:_applyMutes()
 	self._changedEvent:Fire()
@@ -149,7 +181,7 @@ function Channels:_assertTarget(target: Target, context: string)
 		if not self._channels[target] then
 			error(string.format("%s - Not a channel: %s; adopt the source first", context, target:GetFullName()), 3)
 		end
-	elseif target ~= MAIN and not self._engine.Mixes[target] then
+	elseif target ~= MAIN and not self._engine.Mixes[target] and not ids.isValid(target) then
 		error(string.format("%s - Mix bus does not exist: %s", context, tostring(target)), 3)
 	end
 end
@@ -163,6 +195,9 @@ end
 ]=]
 function Channels:SetMuted(target: Target, muted: boolean)
 	self:_assertTarget(target, "Channels:SetMuted")
+	if muted and typeof(target) == "string" and ids.isValid(target) then
+		self:_adoptSource(target)
+	end
 	self._muted[target] = if muted then true else nil
 	self:_applyMutes()
 	self._changedEvent:Fire()
@@ -181,8 +216,16 @@ function Channels:SetSoloed(target: Target, soloed: boolean)
 	end
 	self:_assertTarget(target, "Channels:SetSoloed")
 
+	-- The other sources on the soloed channel's bus become channels, so they can go quiet
+	local buses: { [string]: boolean } = {}
 	if soloed and typeof(target) == "Instance" then
-		local bus = self._channels[target].Bus
+		buses[self._channels[target].Bus] = true
+	elseif soloed and ids.isValid(target) then
+		for _, channel in self:_adoptSource(target) do
+			buses[channel.Bus] = true
+		end
+	end
+	for bus in buses do
 		for _, source in self._engine:GetSources(bus) do
 			self:Adopt(source.Root, { Bus = bus, Name = source.Name })
 		end
@@ -201,17 +244,30 @@ function Channels:IsSoloed(target: Target): boolean
 	return self._soloed[target] == true
 end
 
+-- Whether a channel is soloed: by its own solo, or its source's
+function Channels:_isSoloedChannel(channel: any): boolean
+	return self._soloed[channel.Root] == true or (channel.SourceId ~= nil and self._soloed[channel.SourceId] == true)
+end
+
 -- Whether any channel on `bus` is soloed
 function Channels:_busHasSoloedChannel(bus: string): boolean
-	for root in self._soloed do
-		if typeof(root) == "Instance" then
-			local channel = self._channels[root]
-			if channel and channel.Bus == bus then
-				return true
-			end
+	for _, channel in self._order do
+		if channel.Bus == bus and self:_isSoloedChannel(channel) then
+			return true
 		end
 	end
 	return false
+end
+
+-- The channels of every copy of source `id`
+function Channels:_channelsOf(id: string): { any }
+	local list = {}
+	for _, channel in self._order do
+		if channel.SourceId == id then
+			table.insert(list, channel)
+		end
+	end
+	return list
 end
 
 --[=[
@@ -227,6 +283,16 @@ function Channels:IsSoloMuted(target: Target): boolean
 	end
 
 	if typeof(target) == "string" then
+		if ids.isValid(target) then
+			-- A source is solo-muted when every one of its channels is
+			local channels = self:_channelsOf(target)
+			for _, channel in channels do
+				if not self:IsSoloMuted(channel.Root) then
+					return false
+				end
+			end
+			return #channels > 0
+		end
 		return not (self._soloed[target] or self:_busHasSoloedChannel(target))
 	end
 
@@ -238,8 +304,7 @@ function Channels:IsSoloMuted(target: Target): boolean
 	if self:IsSoloMuted(channel.Bus) then
 		return false
 	end
-	local soloed: { [any]: boolean } = self._soloed
-	return self:_busHasSoloedChannel(channel.Bus) == true and soloed[target] ~= true
+	return self:_busHasSoloedChannel(channel.Bus) == true and not self:_isSoloedChannel(channel)
 end
 
 --[=[
@@ -250,6 +315,12 @@ end
 	@return boolean
 ]=]
 function Channels:IsSilent(target: Target): boolean
+	if typeof(target) == "Instance" then
+		local channel = self._channels[target]
+		if channel and channel.SourceId and self._muted[channel.SourceId] then
+			return true
+		end
+	end
 	return self:IsMuted(target) or self:IsSoloMuted(target)
 end
 
@@ -278,7 +349,7 @@ end
 	@within Channels
 	The desk's state as plain data: per bus (and Main) and per channel, whether it's muted, soloed and silent.
 
-	@return { Buses: { [string]: { Muted: boolean, Soloed: boolean, Silent: boolean } }, Channels: { { Root: Instance, Name: string, Bus: string, Channels: string, Fader: AudioFader, Out: AudioFader, Inserts: { { Id: string, Effect: string, Instance: Instance } }, Muted: boolean, Soloed: boolean, Silent: boolean } } }
+	@return { Buses: { [string]: { Muted: boolean, Soloed: boolean, Silent: boolean } }, Channels: { { Root: Instance, Name: string, Bus: string, Channels: string, Fader: AudioFader, Out: AudioFader, Inserts: { { Id: string, Effect: string, Instance: Instance } }, Muted: boolean, Soloed: boolean, Silent: boolean } }, Sources: { [string]: { Muted: boolean, Soloed: boolean, Silent: boolean } } }
 ]=]
 function Channels:GetState()
 	local buses = {}
@@ -308,16 +379,254 @@ function Channels:GetState()
 			Fader = channel.Fader.Instance,
 			Out = channel.Out,
 			Inserts = inserts,
+			-- A source channel's source ID and copy ID; nil for a channel the desk adopted by hand
+			SourceId = channel.SourceId,
+			CopyId = channel.CopyId,
 			Muted = self:IsMuted(root),
 			Soloed = self:IsSoloed(root),
 			Silent = self:IsSilent(root),
 		})
 	end
 
-	return { Buses = buses, Channels = channels }
+	-- Per source ID with channels, or muted or soloed: its mute, solo and silence
+	local sources = {}
+	local function addSource(id: string)
+		if not sources[id] then
+			sources[id] = { Muted = self:IsMuted(id), Soloed = self:IsSoloed(id), Silent = self:IsSilent(id) }
+		end
+	end
+	for _, channel in self._order do
+		if channel.SourceId then
+			addSource(channel.SourceId)
+		end
+	end
+	for target in self._muted do
+		if typeof(target) == "string" and ids.isValid(target) then
+			addSource(target)
+		end
+	end
+	for target in self._soloed do
+		if typeof(target) == "string" and ids.isValid(target) then
+			addSource(target)
+		end
+	end
+
+	return { Buses = buses, Channels = channels, Sources = sources }
+end
+
+-- Removes the channel made from `root`: its splice comes out, and the desk and presets let go of it
+function Channels:_remove(root: Instance)
+	local channel = self._channels[root]
+	if not channel or self._destroyed then
+		return
+	end
+
+	self._channels[root] = nil
+	local index = table.find(self._order, channel)
+	if index then
+		table.remove(self._order, index)
+	end
+	self._muted[root] = nil
+	self._soloed[root] = nil
+
+	local connection = self._rootConnections[root]
+	if connection then
+		connection:Disconnect()
+		self._rootConnections[root] = nil
+	end
+	if channel.CopyInstance then
+		local list = self._copyChannels[channel.CopyInstance]
+		local at = list and table.find(list, channel)
+		if at then
+			table.remove(list :: { any }, at)
+		end
+	end
+
+	self._engine.Presets:_forgetChannel(channel)
+	self._trove:Remove(channel)
+
+	self:_applyMutes()
+	self._changedEvent:Fire()
+end
+
+---------------------------------------------------------------------
+-- Source channels
+
+-- The resolved mix of source `id`, or nil when the mix doesn't set it
+function Channels:_sourceMix(id: string): any
+	local resolved = self._engine.Presets._resolved
+	return resolved and resolved.Sources[id]
+end
+
+-- Whether copies of `id` should be channels: the mix sets it, it's muted or soloed, or a solo is on (a copy that
+-- appears may need to go quiet)
+function Channels:_wantsSource(id: string): boolean
+	return self:_sourceMix(id) ~= nil or self._muted[id] ~= nil or next(self._soloed) ~= nil
+end
+
+-- The streams a copy stands for, and the bus they play through; no bus when it can't be found (yet)
+function Channels:_copyRoots(instance: Instance): ({ Instance }, string?)
+	local engine = self._engine
+	local inputs: { [string]: Instance } = {}
+	for bus, chain in engine.Inserts do
+		inputs[bus] = chain.In
+	end
+
+	if trace.STREAMS[instance.ClassName] then
+		local bus = trace.busOf(instance, inputs)
+		return { instance }, bus
+	end
+
+	-- An emitter: the streams feeding it, except those with a source ID of their own
+	local group = (instance :: AudioEmitter).AudioInteractionGroup
+	local roots = {}
+	for _, root in trace.rootsOf(instance) do
+		if not engine.Sources:GetId(root) then
+			table.insert(roots, root)
+		end
+	end
+	return roots, if engine.Inserts[group] then group else nil
+end
+
+-- Adopts the streams of one copy of source `id`. Returns its channels; none yet when its bus can't be found, in
+-- which case it's tried again shortly
+function Channels:_adoptCopy(id: string, instance: Instance, copyId: string?): { any }
+	local existing = self._copyChannels[instance]
+	if existing and #existing > 0 then
+		return existing
+	end
+
+	local roots, bus = self:_copyRoots(instance)
+	if not bus or #roots == 0 then
+		self:_retryCopy(id, instance)
+		return {}
+	end
+
+	local mix = self:_sourceMix(id)
+	local name = (mix and mix.Name) or string.match(id, "^(.-)%-") or id
+
+	local list = {}
+	for _, root in roots do
+		local channel = self:Adopt(root, { Bus = bus, Name = name })
+		channel.SourceId = id
+		channel.CopyId = copyId
+		channel.CopyInstance = instance
+		if not channel.PresetKey then
+			nextKey += 1
+			channel.PresetKey = "Source:" .. nextKey
+		end
+		table.insert(list, channel)
+	end
+	self._copyChannels[instance] = list
+	self._changedEvent:Fire()
+	return list
+end
+
+-- Tries a copy again a few times, while it's still a live copy of `id` and the mix still sets `id`
+function Channels:_retryCopy(id: string, instance: Instance)
+	if self._pending[instance] then
+		return
+	end
+	self._pending[instance] = true
+
+	task.spawn(function()
+		for _ = 1, RETRIES do
+			task.wait(RETRY_INTERVAL)
+			if self._destroyed or not self:_wantsSource(id) or self._engine.Sources:GetId(instance) ~= id then
+				break
+			end
+			local roots, bus = self:_copyRoots(instance)
+			if bus and #roots > 0 then
+				self._pending[instance] = nil
+				for _, channel in self:_adoptCopy(id, instance, self._engine.Sources:GetCopyId(instance)) do
+					self._engine.Presets:_applySourceChannel(channel)
+				end
+				return
+			end
+		end
+		self._pending[instance] = nil
+		if not self._destroyed and self:_wantsSource(id) and self._engine.Sources:GetId(instance) == id then
+			warn(
+				string.format(
+					"Orchestra - %s on %s doesn't reach a mix bus, so it isn't mixed; wire it to an emitter or a bus",
+					id,
+					instance:GetFullName()
+				)
+			)
+		end
+	end)
+end
+
+-- Adopts every live copy of source `id` that isn't a channel yet, and returns all its channels. Presets calls this
+-- for each source the mix sets
+function Channels:_adoptSource(id: string): { any }
+	local sources = self._engine.Sources
+	local list = {}
+	for _, instance in sources:GetInstances(id) do
+		for _, channel in self:_adoptCopy(id, instance, sources:GetCopyId(instance)) do
+			table.insert(list, channel)
+		end
+	end
+	return list
+end
+
+-- Every channel that plays a source's mix
+function Channels:_sourceChannels(): { any }
+	local list = {}
+	for _, channel in self._order do
+		if channel.SourceId then
+			table.insert(list, channel)
+		end
+	end
+	return list
+end
+
+function Channels:_onCopyAdded(id: string, instance: Instance)
+	if not self:_wantsSource(id) then
+		return
+	end
+	for _, channel in self:_adoptCopy(id, instance, self._engine.Sources:GetCopyId(instance)) do
+		self._engine.Presets:_applySourceChannel(channel)
+	end
+end
+
+function Channels:_onCopyRemoved(instance: Instance)
+	local list = self._copyChannels[instance]
+	self._copyChannels[instance] = nil
+	if not list then
+		return
+	end
+	for _, channel in list do
+		if channel.Root:IsDescendantOf(game) then
+			-- Still there, just no longer a copy (untagged, or moved out of the world): back to how the game made it
+			channel.SourceId = nil
+			channel.CopyId = nil
+			channel.CopyInstance = nil
+			self._engine.Presets:_resetSourceChannel(channel)
+		else
+			self:_remove(channel.Root)
+		end
+	end
+	self._changedEvent:Fire()
+end
+
+-- Starts adopting copies of the sources the mix sets as they appear. Orchestra:Start calls it
+function Channels:_watchSources()
+	local sources = self._engine.Sources
+	self._trove:Connect(sources.CopyAdded, function(id: string, instance: Instance)
+		self:_onCopyAdded(id, instance)
+	end)
+	self._trove:Connect(sources.CopyRemoved, function(_id: string, instance: Instance)
+		self:_onCopyRemoved(instance)
+	end)
 end
 
 function Channels:Destroy()
+	self._destroyed = true
+	for _, connection in self._rootConnections do
+		connection:Disconnect()
+	end
+	table.clear(self._rootConnections)
 	self._trove:Destroy()
 	table.clear(self._channels)
 	table.clear(self._order)

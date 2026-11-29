@@ -15,7 +15,8 @@
 
 	Commands:
 	- GetState()
-	- GetSources(bus): the streams feeding a bus, see Orchestra:GetSources
+	- GetSources(bus): the streams feeding a bus, see Orchestra:GetSources, each with its source ID and copy if tagged
+	- GetCopies(id): the live copies of a source, with their emitters, channels and the listener that hears them
 	- GetDesk(): mute, solo and silence per bus and channel, and every channel's fader and output
 	- Adopt(root, bus, name?), SetChannelVolume(root, bus, name, volume): a source's stream is adopted as a channel on
 	  its first use
@@ -27,7 +28,8 @@
 	- GetDefinition(name)
 	- BeginEdit(target), EndEdit()
 	- SetVolume(chain, volume), SetTransition(chain?, field, value), SetInsertProp(chain, id, prop, value),
-	  AddInsert(chain, id, effectName, after?), RemoveInsert(chain, id)
+	  AddInsert(chain, id, effectName, after?), RemoveInsert(chain, id): a chain is a bus, "Main" or a source ID
+	- SetSourceName(id, name?)
 	- Store(), StoreAs(name, options?), Recall()
 ]]
 
@@ -37,6 +39,7 @@ local Dependencies = require("../Dependencies")
 local Trove = Dependencies.Trove
 
 local Enums = require("../Enums")
+local trace = require("../Channels/trace")
 
 local BRIDGE_NAME = "OrchestraBridge"
 local CHANGED_NAME = "OrchestraBridgeChanged"
@@ -130,6 +133,14 @@ local function plainDefinition(definition: any): any
 		copy.Buses = buses
 	end
 
+	if definition.Sources then
+		local sources = {}
+		for id, gain in definition.Sources do
+			sources[id] = plainGain(gain)
+		end
+		copy.Sources = sources
+	end
+
 	return copy
 end
 
@@ -150,6 +161,9 @@ local function plainResolved(resolved: any): any
 		gain(resolvedGain)
 	end
 	gain(resolved.Main)
+	for _, resolvedGain in resolved.Sources do
+		gain(resolvedGain)
+	end
 
 	return resolved
 end
@@ -291,8 +305,25 @@ function Bridge:_GetSources(bus: any)
 			asset = (root :: AudioPlayer).Asset
 		end
 		local channel = self._engine.Channels:Get(root)
+
+		-- Its source ID: the stream's own, or else an emitter's it reaches
+		local ids = self._engine.Sources
+		local copy: Instance? = if ids:GetId(root) then root else nil
+		if not copy then
+			for _, emitter in source.Emitters do
+				if ids:GetId(emitter) then
+					copy = emitter
+					break
+				end
+			end
+		end
+
 		table.insert(sources, {
 			Root = root,
+			SourceId = copy and ids:GetId(copy),
+			CopyId = copy and ids:GetCopyId(copy),
+			-- The tagged instance: the stream, or its emitter
+			Copy = copy,
 			Name = source.Name,
 			Kind = source.Kind,
 			Space = source.Space,
@@ -307,6 +338,39 @@ function Bridge:_GetSources(bus: any)
 		})
 	end
 	return sources
+end
+
+-- The live copies of source `id`, for the desk's Copies list. Instances pass as references: the plugin reads their
+-- positions and audibility itself
+function Bridge:_GetCopies(id: any)
+	local engine = self._engine
+	local copies = {}
+	for _, instance in engine.Sources:GetInstances(id) do
+		local emitters = if instance:IsA("AudioEmitter") then { instance } else trace.emittersOf(instance)
+
+		local outs = {}
+		local bus: string? = nil
+		for _, channel in engine.Channels._copyChannels[instance] or {} do
+			table.insert(outs, channel.Out)
+			bus = bus or channel.Bus
+		end
+		if not bus and #emitters > 0 then
+			bus = emitters[1].AudioInteractionGroup
+		end
+		local listener = bus and engine._listeners[bus]
+
+		table.insert(copies, {
+			Instance = instance,
+			CopyId = engine.Sources:GetCopyId(instance),
+			Space = if #emitters > 0 then "3D" else "2D",
+			Emitters = emitters,
+			-- Where its channels' signal leaves, for metering; empty until it's a channel
+			Outs = outs,
+			Bus = bus,
+			Listener = listener and listener.Instance,
+		})
+	end
+	return copies
 end
 
 -- A source's channel, adopting the source on its first use: a fader move, a mute or solo, or an insert
@@ -464,6 +528,10 @@ end
 
 function Bridge:_SetVolume(chain: any, volume: any)
 	self:_session():SetVolume(chain, volume)
+end
+
+function Bridge:_SetSourceName(id: any, name: any)
+	self:_session():SetSourceName(id, name)
 end
 
 function Bridge:_SetTransition(chain: any, field: any, value: any)

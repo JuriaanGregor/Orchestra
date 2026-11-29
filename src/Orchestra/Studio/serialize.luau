@@ -102,8 +102,9 @@ local KEYWORDS = {
 	["continue"] = true,
 }
 
-local DEFINITION_KEYS = { "Name", "Device", "Extends", "Transition", "Buses", "Main" }
-local GAIN_KEYS = { "Volume", "Transition", "Inserts" }
+local DEFINITION_KEYS = { "Name", "Device", "Extends", "Transition", "Buses", "Main", "Sources" }
+-- Name: sources only
+local GAIN_KEYS = { "Name", "Volume", "Transition", "Inserts" }
 local ENTRY_KEYS = { "Id", "Effect", "After", "Remove", "Bypass", "Props" }
 local TRANSITION_KEYS = { "Time", "EasingStyle", "EasingDirection" }
 
@@ -318,7 +319,7 @@ local function gainNode(gain: { [string]: any }, used: { [string]: boolean }, mu
 			continue
 		end
 
-		if name == "Volume" then
+		if name == "Volume" or name == "Name" then
 			add(result, name, scalar(value))
 		elseif name == "Transition" then
 			add(result, name, transitionNode(value))
@@ -371,6 +372,12 @@ local function definition(preset: { [string]: any }, options: Options?): string
 			add(root, name, buses)
 		elseif name == "Main" then
 			add(root, name, gainNode(value, used, true))
+		elseif name == "Sources" then
+			local sources = node(true)
+			for _, id in sortedKeys(value) do
+				add(sources, id, gainNode(value[id], used))
+			end
+			add(root, name, sources)
 		else
 			add(root, name, scalar(value))
 		end

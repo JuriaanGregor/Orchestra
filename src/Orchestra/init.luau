@@ -357,6 +357,10 @@ function Orchestra:Start(options: StartOptions?)
 			if bus == "" or bus == MAIN_NAME then
 				error(string.format("Orchestra:Start - '%s' can't be used as a bus name", bus))
 			end
+			-- A preset edit names a chain by bus name or source ID, so they mustn't be mistaken for each other
+			if Sources.Ids.isValid(bus) then
+				error(string.format("Orchestra:Start - '%s' looks like a source ID and can't be a bus name", bus))
+			end
 
 			if table.find(busNames, bus) then
 				error(string.format("Orchestra:Start - Bus '%s' is listed twice", bus))
@@ -413,6 +417,9 @@ function Orchestra:Start(options: StartOptions?)
 		self:AddMix(bus)
 		self:AddListener(bus)
 	end
+
+	-- Copies of the sources the mix sets are adopted as they appear
+	self.Channels:_watchSources()
 
 	-- Pick the platform and apply its preset, without tweening
 	self.Presets:_start(options and options.Platform, options and options.Presets, options and options.Transition)

@@ -124,7 +124,15 @@ print(Orchestra.Sources:NewId("Footsteps")) -- Footsteps-KAFMR, say: paste it in
 Orchestra.Sources:Tag(footstepsPlayer, "Footsteps-KAFMR")
 ```
 
-Every instance with the same ID is a copy of one source, such as every zombie cloned from a template, and all copies share one mix. `Orchestra.Sources:GetInstances(id)` lists the live copies. Codes leave out letters that are easy to mix up (`I J L O Q U V`) and never spell anything offensive. See [docs/design/source-ids.md](docs/design/source-ids.md).
+Every instance with the same ID is a copy of one source, such as every zombie cloned from a template, and all copies share one mix. Set that mix in a preset, by ID:
+
+```lua
+Sources = {
+	["Footsteps-KAFMR"] = { Name = "Footsteps", Volume = 0.8, Inserts = { { Id = "Tone", Effect = Effect.Equalizer } } },
+},
+```
+
+Each copy that appears gets it straight away, and copies that stream back in or respawn get it again. `Orchestra.Sources:GetInstances(id)` lists the live copies. Codes leave out letters that are easy to mix up (`I J L O Q U V`) and never spell anything offensive. See [docs/design/source-ids.md](docs/design/source-ids.md).
 
 Upgrading from 0.0.2? See [CHANGELOG.md](CHANGELOG.md) for the breaking changes.
 

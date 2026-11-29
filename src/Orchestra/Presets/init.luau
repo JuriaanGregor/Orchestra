@@ -15,6 +15,7 @@ local layers = require("@self/layers")
 local diff = require("@self/diff")
 local edit = require("@self/edit")
 local detectPlatform = require("./Utility/detectPlatform")
+local ids = require("./Sources/ids")
 local Enums = require("./Enums")
 
 export type Definition = resolve.Definition
@@ -65,6 +66,20 @@ local tGain = t.strictInterface({
 	Inserts = t.optional(t.array(tInsertEntry)),
 	Transition = t.optional(tTransition),
 })
+local function tSourceId(value: any): (boolean, string?)
+	if ids.isValid(value) then
+		return true
+	end
+
+	return false,
+		string.format("%q isn't a source ID (a name and a 5-letter code, like Footsteps-KAFMR)", tostring(value))
+end
+local tSource = t.strictInterface({
+	Name = t.optional(t.string),
+	Volume = t.optional(tVolume),
+	Inserts = t.optional(t.array(tInsertEntry)),
+	Transition = t.optional(tTransition),
+})
 local tPlatform = t.literal("Mobile", "Desktop", "Console")
 local tDefinition = t.strictInterface({
 	Name = t.string,
@@ -73,6 +88,7 @@ local tDefinition = t.strictInterface({
 	Transition = t.optional(tTransition),
 	Buses = t.optional(t.map(t.string, tGain)),
 	Main = t.optional(tGain),
+	Sources = t.optional(t.map(tSourceId, tSource)),
 })
 local tDevices = t.strictInterface({
 	Mobile = t.optional(t.string),
@@ -129,6 +145,14 @@ local function copyDefinition(definition: Definition): Definition
 		copy.Buses = buses
 	end
 
+	if definition.Sources then
+		local sources = {}
+		for id, gain in definition.Sources do
+			sources[id] = copyGain(gain)
+		end
+		copy.Sources = sources
+	end
+
 	return copy
 end
 
@@ -151,11 +175,12 @@ local function copyResolvedGain(gain: resolve.ResolvedGain): resolve.ResolvedGai
 	end
 
 	return {
+		Name = gain.Name,
 		Volume = gain.Volume,
 		Inserts = inserts,
 		Transition = table.clone(gain.Transition),
 		BusTransition = table.clone(gain.BusTransition),
-		Sources = { Volume = gain.Sources.Volume, Transition = transitionSources },
+		Sources = { Volume = gain.Sources.Volume, Name = gain.Sources.Name, Transition = transitionSources },
 	}
 end
 
@@ -165,10 +190,16 @@ local function copyResolved(resolved: Resolved): Resolved
 		buses[bus] = copyResolvedGain(gain)
 	end
 
+	local sources = {}
+	for id, gain in resolved.Sources do
+		sources[id] = copyResolvedGain(gain)
+	end
+
 	return {
 		Layers = table.clone(resolved.Layers),
 		Buses = buses,
 		Main = copyResolvedGain(resolved.Main),
+		Sources = sources,
 		Transition = table.clone(resolved.Transition),
 		LayerTransition = table.clone(resolved.LayerTransition),
 		LayerTransitionSources = table.clone(resolved.LayerTransitionSources),
@@ -308,6 +339,10 @@ Presets.__index = Presets
 	- A known `Id` changes its `Props`, or turns it off with `Bypass = true` (the instance's `Bypass` property).
 	- `Remove = true` takes it out.
 	- An insert keeps the type and position it was added with. To change either, remove it and add a new `Id`.
+
+	**Sources** set the mix of the game's own sounds, by source ID (see [Sources]): `Sources = { ["Footsteps-KAFMR"] =
+	{ Name = "Footsteps", Volume = 0.8, Inserts = { ... } } }`. They layer like buses, and `Name` is what the desk
+	shows. Every copy of a source shares its mix. A source no layer mentions keeps the sound as the game made it.
 
 	**Transitions** can be set on a preset (`Transition`), on one of its buses or Main (`Buses.Music.Transition`),
 	and as a default in [Orchestra:Start]. For each bus the most specific wins: the bus's own, then the layer's, then
@@ -612,6 +647,14 @@ local function validateDefinition(definition: any): string?
 		if definition.Main and definition.Main.Inserts then
 			checkEntries(definition.Main.Inserts, definition.Name, "Main")
 		end
+
+		if definition.Sources then
+			for id, gain in definition.Sources do
+				if gain.Inserts then
+					checkEntries(gain.Inserts, definition.Name, string.format("source '%s'", id))
+				end
+			end
+		end
 	end)
 
 	return if checked then nil else tostring(checkError)
@@ -880,9 +923,10 @@ end
 --[=[
 	@within Presets
 	Returns the mix as last applied: the merged layers (with `Extends` chains expanded), every bus and the Main layer
-	with its volume and inserts, and the transition. `nil` before [Orchestra:Start]. The table is a copy.
+	with its volume and inserts, every source a layer mentions (by source ID, with its `Name`), and the transition.
+	`nil` before [Orchestra:Start]. The table is a copy.
 
-	@return { Layers: { string }, Buses: { [string]: { Volume: number, Inserts: { { Id: string, Effect: EnumItem, Props: { [string]: any } } } } }, Main: { Volume: number, Inserts: { { Id: string, Effect: EnumItem, Props: { [string]: any } } } }, Transition: { Time: number } }?
+	@return { Layers: { string }, Buses: { [string]: { Volume: number, Inserts: { { Id: string, Effect: EnumItem, Props: { [string]: any } } } } }, Main: { Volume: number, Inserts: { { Id: string, Effect: EnumItem, Props: { [string]: any } } } }, Sources: { [string]: { Name: string?, Volume: number, Inserts: { { Id: string, Effect: EnumItem, Props: { [string]: any } } } } }, Transition: { Time: number } }?
 ]=]
 function Presets:GetResolved(): Resolved?
 	local resolved = self._resolved
@@ -1146,6 +1190,9 @@ function Presets:_apply(instant: boolean, override: TransitionOverride?)
 		checkGain(gain, string.format("bus '%s'", bus))
 	end
 	checkGain(resolved.Main, "Main")
+	for id, gain in resolved.Sources do
+		checkGain(gain, string.format("source '%s'", id))
+	end
 
 	self._resolved = resolved
 
@@ -1211,10 +1258,61 @@ function Presets:_apply(instant: boolean, override: TransitionOverride?)
 	send(engine.Master, resolved.Main.Volume, mainTweenInfo)
 	sendInserts("Main", engine.MainInserts, resolved.Main.Inserts, mainTweenInfo)
 
+	-- Sources: every live copy of a source the mix sets plays its mix, through its own channel
+	for id, gain in resolved.Sources do
+		local tweenInfo = tweenInfoFor(id, gain)
+		for _, channel in engine.Channels:_adoptSource(id) do
+			send(channel.Fader, gain.Volume, tweenInfo)
+			sendInserts(channel.PresetKey, channel.Inserts, gain.Inserts, tweenInfo)
+		end
+	end
+
+	-- A source the mix no longer sets goes back to how the game made it
+	local layerTweenInfo = tweenInfoFor("", { Transition = resolved.Transition } :: any)
+	for _, channel in engine.Channels:_sourceChannels() do
+		if not resolved.Sources[channel.SourceId] then
+			send(channel.Fader, 1, layerTweenInfo)
+			sendInserts(channel.PresetKey, channel.Inserts, {}, layerTweenInfo)
+		end
+	end
+
 	-- No arguments: a BindableEvent copies them, and Effect items are cyclic tables
 	self._changedEvent:Fire()
 
 	return Promise.all(promises)
+end
+
+-- Gives a source channel that just appeared its source's mix, right away. Channels calls this
+function Presets:_applySourceChannel(channel: any)
+	local resolved = self._resolved
+	local gain = resolved and resolved.Sources[channel.SourceId]
+	if not gain then
+		return
+	end
+
+	self._applied[channel.Fader] = gain.Volume
+	channel.Fader:Set(gain.Volume)
+	self:_applyInserts(channel.PresetKey, channel.Inserts, gain.Inserts, nil)
+end
+
+-- Puts a channel that no longer plays a source's mix back to how the game made it: volume 1, no preset inserts
+function Presets:_resetSourceChannel(channel: any)
+	self._applied[channel.Fader] = 1
+	channel.Fader:Set(1)
+	if channel.PresetKey then
+		self:_applyInserts(channel.PresetKey, channel.Inserts, {}, nil)
+	end
+end
+
+-- Lets go of a channel that's gone: its fader and its chain state
+function Presets:_forgetChannel(channel: any)
+	self._applied[channel.Fader] = nil
+	local key = channel.PresetKey
+	local state = key and self._chains[key]
+	if state then
+		state.Trove:Destroy()
+		self._chains[key] = nil
+	end
 end
 
 ---------------------------------------------------------------------
@@ -1324,8 +1422,9 @@ function Presets:Edit(target: string)
 		end
 	end
 
+	-- A chain is a bus name, "Main", or a source ID: any well-formed one, since sources aren't declared up front
 	local function assertChain(chain: string, context: string)
-		if chain ~= edit.MAIN and not engine.Mixes[chain] then
+		if chain ~= edit.MAIN and not engine.Mixes[chain] and not edit.isSource(chain) then
 			error(string.format("EditSession:%s - Unknown chain '%s'", context, chain), 3)
 		end
 	end
@@ -1333,7 +1432,13 @@ function Presets:Edit(target: string)
 	-- The live inserts of a chain, as last applied
 	local function liveInserts(chain: string): { ResolvedInsert }
 		local mix = presets._resolved :: Resolved
-		return if chain == edit.MAIN then mix.Main.Inserts else mix.Buses[chain].Inserts
+		if chain == edit.MAIN then
+			return mix.Main.Inserts
+		elseif edit.isSource(chain) then
+			local source = mix.Sources[chain]
+			return if source then source.Inserts else {}
+		end
+		return mix.Buses[chain].Inserts
 	end
 
 	local function hasInsert(chain: string, id: string): boolean
@@ -1378,9 +1483,9 @@ function Presets:Edit(target: string)
 
 	--[=[
 		@within EditSession
-		Sets a bus's volume, or Master's for `"Main"`.
+		Sets a bus's volume, Master's for `"Main"`, or a source's for its source ID.
 
-		@param chain string -- A bus name, or "Main"
+		@param chain string -- A bus name, "Main", or a source ID
 		@param volume number -- 0 - 3
 	]=]
 	function session.SetVolume(_self: any, chain: string, volume: number)
@@ -1395,9 +1500,25 @@ function Presets:Edit(target: string)
 
 	--[=[
 		@within EditSession
+		Sets the name the desk shows for a source, or with `nil` takes this preset's name for it off.
+
+		@param id string -- A source ID
+		@param name string?
+	]=]
+	function session.SetSourceName(_self: any, id: string, name: string?)
+		assertActive("SetSourceName")
+		assert(t.tuple(tSourceId, t.optional(t.string))(id, name))
+
+		change("SetSourceName", function(definition)
+			edit.setSourceName(definition, id, name)
+		end)
+	end
+
+	--[=[
+		@within EditSession
 		Sets one field of a transition: the preset's own with `chain` nil, or a bus's (or Main's).
 
-		@param chain string? -- A bus name, "Main", or nil for the preset's Transition
+		@param chain string? -- A bus name, "Main", a source ID, or nil for the preset's Transition
 		@param field "Time" | "EasingStyle" | "EasingDirection"
 		@param value number | Enum.EasingStyle | Enum.EasingDirection
 	]=]
@@ -1418,7 +1539,7 @@ function Presets:Edit(target: string)
 		Sets a property of an insert in the mix, `Bypass` included. Errors if the chain has no insert with that Id,
 		or the property doesn't exist on it.
 
-		@param chain string -- A bus name, or "Main"
+		@param chain string -- A bus name, "Main", or a source ID
 		@param id string
 		@param prop string
 		@param value any
@@ -1441,7 +1562,7 @@ function Presets:Edit(target: string)
 		@within EditSession
 		Adds an insert, after the one named by `after` or at the end of the preset's inserts.
 
-		@param chain string -- A bus name, or "Main"
+		@param chain string -- A bus name, "Main", or a source ID
 		@param id string -- Not used by any insert in the chain
 		@param effect EnumItem -- An [Enums.Effect] or [Enums.Transform] item
 		@param after string?
@@ -1468,7 +1589,7 @@ function Presets:Edit(target: string)
 		@within EditSession
 		Takes an insert out of the chain.
 
-		@param chain string -- A bus name, or "Main"
+		@param chain string -- A bus name, "Main", or a source ID
 		@param id string
 	]=]
 	function session.RemoveInsert(_self: any, chain: string, id: string)
@@ -1503,6 +1624,7 @@ function Presets:Edit(target: string)
 			Transition = changes.Transition,
 			Buses = changes.Buses,
 			Main = changes.Main,
+			Sources = changes.Sources,
 		}
 	end
 
@@ -1573,6 +1695,7 @@ function Presets:Edit(target: string)
 			Transition = changes.Transition,
 			Buses = changes.Buses,
 			Main = changes.Main,
+			Sources = changes.Sources,
 		}
 
 		presets:_registerAll({ definition }, "EditSession:StoreAs")

@@ -17,6 +17,11 @@
 	3. the global default passed in `options.Transition`, then 0.5 seconds
 	Within a level, the later layer wins.
 
+	Sources (the game's sounds, by source ID, see Orchestra.Sources) merge like buses: volume, inserts and transition,
+	plus a display `Name`, later layers winning. Unlike buses they aren't declared up front: an ID any layer mentions
+	is in the mix, and one no layer mentions isn't. A source's transition resolves like a bus's: its own, then the
+	layer's, then the global default.
+
 	Every value also records the preset that set it (`Sources`), so callers can tell a value a preset set from a
 	default, and which layer holds it.
 ]]
@@ -32,6 +37,8 @@ export type InsertEntry = {
 }
 
 export type Gain = {
+	-- Sources only: the name the desk shows for the source
+	Name: string?,
 	Volume: number?,
 	Inserts: { InsertEntry }?,
 	Transition: Transition?,
@@ -52,6 +59,8 @@ export type Definition = {
 	Transition: Transition?,
 	Buses: { [string]: Gain }?,
 	Main: Gain?,
+	-- By source ID
+	Sources: { [string]: Gain }?,
 }
 
 export type ResolvedInsert = {
@@ -81,6 +90,8 @@ export type ResolvedTransition = {
 }
 
 export type ResolvedGain = {
+	-- Sources only: the display name a layer set, or nil
+	Name: string?,
 	Volume: number,
 	Inserts: { ResolvedInsert },
 	-- The transition this bus (or Main) tweens with, every level merged
@@ -88,6 +99,8 @@ export type ResolvedGain = {
 	Sources: {
 		-- The preset that set Volume; nil when it's the default
 		Volume: string?,
+		-- Sources only: the preset that set Name
+		Name: string?,
 		Transition: { [string]: TransitionSource },
 	},
 	-- Only the fields a bus-level Transition set, and their presets
@@ -104,6 +117,8 @@ export type Resolved = {
 	Layers: { string },
 	Buses: { [string]: ResolvedGain },
 	Main: ResolvedGain,
+	-- Every source a layer mentions, by source ID
+	Sources: { [string]: ResolvedGain },
 	-- The layer-level transition over the global default: what a bus without its own Transition uses
 	Transition: ResolvedTransition,
 	-- Only the fields a layer-level Transition set
@@ -266,6 +281,7 @@ local function resolve(
 		Layers = {},
 		Buses = {},
 		Main = newGain(),
+		Sources = {},
 		Transition = { Time = DEFAULT_TRANSITION_TIME },
 		LayerTransition = {},
 		LayerTransitionSources = {},
@@ -331,6 +347,19 @@ local function resolve(
 				mergeGain(resolved.Main, definition.Main, definition.Name, "Main")
 			end
 
+			if definition.Sources then
+				for id, gain in definition.Sources do
+					local target = resolved.Sources[id] or newGain()
+					resolved.Sources[id] = target
+					mergeGain(target, gain, definition.Name, string.format("source '%s'", id))
+
+					if gain.Name ~= nil then
+						target.Name = gain.Name
+						target.Sources.Name = definition.Name
+					end
+				end
+			end
+
 			local transition = definition.Transition
 			if transition then
 				for _, field in TRANSITION_FIELDS do
@@ -382,6 +411,9 @@ local function resolve(
 		finish(gain)
 	end
 	finish(resolved.Main)
+	for _, gain in resolved.Sources do
+		finish(gain)
+	end
 
 	return resolved
 end
