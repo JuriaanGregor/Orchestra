@@ -38,7 +38,9 @@ export type Props = {
 	OnSolo: (() -> ())?,
 	OnSelect: () -> (),
 	FxLabel: UsedAs<string>,
-	-- A source with copies in the world: a Locate key next to FX, lit while its copies are marked
+	-- Clicking the scribble: a bus master's opens that bus
+	OnScribble: (() -> ())?,
+	-- A source with streams in the world: a Locate key next to FX, lit while its streams are marked
 	OnLocate: (() -> ())?,
 	Locating: UsedAs<boolean>?,
 
@@ -146,6 +148,7 @@ local function ChannelStrip(scope: Scope, props: Props): Fusion.Child
 				Badges = props.Scribble.Badges,
 				Color = props.Scribble.Color,
 				Changed = props.Scribble.Changed,
+				OnActivated = props.OnScribble,
 				LayoutOrder = 1,
 			}),
 

@@ -15,6 +15,7 @@ local volume = require(Root.Orchestra.Utility.volume)
 local eqResponse = require(Root.Orchestra.Utility.eqResponse)
 local channelCount = require(Root.Orchestra.Utility.channelCount)
 local ids = require(Root.Orchestra.Sources.ids)
+local playlist = require(Root.Orchestra.Utility.playlist)
 
 return {
 	Fusion = Fusion,
@@ -26,4 +27,5 @@ return {
 	eqResponse = eqResponse,
 	channelCount = channelCount,
 	ids = ids,
+	playlist = playlist,
 }

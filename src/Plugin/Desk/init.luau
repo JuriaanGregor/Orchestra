@@ -73,8 +73,8 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 
 	local state = State(scope, bridge)
 
-	-- Locate: marks a source's copies in the 3D view. `locating` is what's marked, for the keys that light up
-	local locate = Locate.new(state.Copies)
+	-- Locate: marks a source's streams in the 3D view. `locating` is what's marked, for the keys that light up
+	local locate = Locate.new(state.Streams)
 	local locating = scope:Value(nil :: Locate.Target?)
 	table.insert(
 		scope,
@@ -204,7 +204,7 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 		return reading
 	end
 
-	-- One reading for several taps (every copy of a source): power summed, the highest peak, Pk if any copy lights it
+	-- One reading for several taps (every stream of a source): power summed, the highest peak, Pk if any stream lights it
 	local function readingOfMany(
 		innerScope: Scope,
 		tapPoints: { Fusion.StateObject<Instance> }
@@ -254,6 +254,12 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 	-- the scribble strips' middle line shows
 	local selected = scope:Value(nil :: any)
 	local mix = scope:Value(nil :: string?)
+
+	-- Where the desk is: Home is every bus; a mix is the sources in one bus. Going to either closes the inside view
+	local function openMix(bus: string?)
+		selected:set(nil)
+		mix:set(bus)
+	end
 	local displayMode = scope:Value("Name")
 
 	local function busIndex(bus: string): number
@@ -305,7 +311,7 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 	end
 	table.insert(scope, scope:Observer(mix):onChange(refreshSources))
 	-- What this playtest saw, for Review's list of IDs no sound carries (see Orphans): every source ID that had a live
-	-- copy, and where each preset's module is in edit mode
+	-- stream, and where each preset's module is in edit mode
 	local seenIds: { [string]: boolean } = {}
 	local lastRecord = ""
 	local function recordPlaytest()
@@ -413,14 +419,18 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 				selected:set(if Fusion.peek(selected) == key then nil else key)
 			end,
 			FxLabel = "FX",
+			-- A bus's scribble opens its sources; Main's goes home, where every bus is
+			OnScribble = function()
+				openMix(if isMain then nil else key)
+			end,
 			HeldBy = state.HeldBy(innerScope, key),
 			Master = true,
 			LayoutOrder = if isMain then 1000 else index,
 		})
 	end
 
-	-- The Inputs view's strips: one per source ID (every copy of a tagged sound), one per untagged source
-	type Entry = { Key: any, Roots: { Instance }, Copies: number, Space: string }
+	-- The Inputs view's strips: one per source ID (every stream of a tagged sound), one per untagged source
+	type Entry = { Key: any, Roots: { Instance }, Streams: number, Space: string }
 	local function entriesOf(roots: { Instance }): { Entry }
 		local list: { Entry } = {}
 		local byId: { [string]: Entry } = {}
@@ -429,17 +439,17 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 			local info = sourceInfo[root]
 			local id = info and info.SourceId
 			if id then
-				local entry: Entry = byId[id] or { Key = id, Roots = {}, Copies = 0, Space = info.Space }
+				local entry: Entry = byId[id] or { Key = id, Roots = {}, Streams = 0, Space = info.Space }
 				if not byId[id] then
 					byId[id] = entry
 					table.insert(list, entry)
 				end
 				table.insert(entry.Roots, root)
-				-- A tagged emitter fed by several streams is still one copy
-				local copy = info.Copy or root
-				if not counted[copy] then
-					counted[copy] = true
-					entry.Copies += 1
+				-- A tagged emitter fed by several players is still one stream
+				local stream = info.Tagged or root
+				if not counted[stream] then
+					counted[stream] = true
+					entry.Streams += 1
 				end
 				if info.Space == "3D" then
 					entry.Space = "3D"
@@ -447,7 +457,7 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 			else
 				table.insert(
 					list,
-					{ Key = root, Roots = { root }, Copies = 1, Space = if info then info.Space else "2D" }
+					{ Key = root, Roots = { root }, Streams = 1, Space = if info then info.Space else "2D" }
 				)
 			end
 		end
@@ -486,13 +496,13 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 					end
 					return string.format(
 						"%d %s · %s",
-						entry.Copies,
-						if entry.Copies == 1 then "copy" else "copies",
+						entry.Streams,
+						if entry.Streams == 1 then "stream" else "streams",
 						entry.Space
 					)
 				end),
 				Destination = "→ " .. string.upper(bus),
-				Badges = { "×" .. entry.Copies, entry.Space },
+				Badges = { "×" .. entry.Streams, entry.Space },
 				Color = color,
 				Changed = false,
 			},
@@ -531,7 +541,7 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 				else nil,
 			Locating = innerScope:Computed(function(use)
 				local target = use(locating)
-				return target ~= nil and target.Id == id and target.CopyId == nil
+				return target ~= nil and target.Id == id and target.StreamId == nil
 			end),
 			HeldBy = state.HeldBy(innerScope, id),
 			LayoutOrder = index,
@@ -686,7 +696,7 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 	end)
 
 	--[[
-		Assign ID: gives an untagged source a source ID, a new one or one already on its bus (it joins as a copy).
+		Assign ID: gives an untagged source a source ID, a new one or one already on its bus (it joins as a stream).
 		It's tagged here, live, so the mix and the desk follow it straight away; and it's kept for edit mode (PendingTags),
 		since the playtest's tag is lost at Stop. There, Review or Apply automatically puts it on the same sound.
 	]]
@@ -707,6 +717,36 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 		refreshSources()
 		selected:set(id)
 		return id
+	end
+
+	-- The open Player panel's actions, for the test hooks
+	local playerControls: { [string]: any } = {}
+	local viewControls: { [string]: any } = {}
+
+	-- The AudioPlayers a strip's Player panel acts on, read when needed (streams come and go); nil when it has none
+	local function playersFor(target: any): (() -> { AudioPlayer })?
+		local function read(): { AudioPlayer }
+			local list = {}
+			if typeof(target) == "Instance" then
+				if target:IsA("AudioPlayer") then
+					table.insert(list, target)
+				end
+			elseif typeof(target) == "string" and ids.isValid(target) then
+				for _, root in Fusion.peek(sourceRoots) do
+					local info = sourceInfo[root]
+					if info and info.SourceId == target and root:IsA("AudioPlayer") then
+						table.insert(list, root :: AudioPlayer)
+					end
+				end
+			end
+			return list
+		end
+		if typeof(target) == "Instance" then
+			return if target:IsA("AudioPlayer") then read else nil
+		elseif typeof(target) == "string" and ids.isValid(target) then
+			return read
+		end
+		return nil
 	end
 
 	-- The source IDs on the current mix, to join
@@ -792,7 +832,7 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 				return nil
 			end
 			local entries = entriesOf(Fusion.peek(sourceRoots))
-			local found: Entry = { Key = target, Roots = {}, Copies = 0, Space = "2D" }
+			local found: Entry = { Key = target, Roots = {}, Streams = 0, Space = "2D" }
 			local index = 1
 			for position, entry in entries do
 				if entry.Key == target then
@@ -838,6 +878,9 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 					end
 					else nil,
 				JoinIds = if kind == "Channel" then joinIds() else nil,
+				Players = playersFor(target),
+				PlayerControls = playerControls,
+				ViewControls = viewControls,
 				OnBack = function()
 					selected:set(nil)
 				end,
@@ -1046,15 +1089,16 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 	local mixKeys = scope:Computed(function(use, innerScope: Scope): Fusion.Child
 		local names = use(state.BusNames)
 		local keys = {
+			-- Home: every bus, nothing open inside
 			headerKey(
 				innerScope,
-				"All buses",
+				"Home",
 				innerScope:Computed(function(inner)
-					return inner(mix) == nil
+					return inner(mix) == nil and inner(selected) == nil
 				end),
 				0,
 				function()
-					mix:set(nil)
+					openMix(nil)
 				end
 			),
 		}
@@ -1069,7 +1113,7 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 					end),
 					index,
 					function()
-						mix:set(name)
+						openMix(name)
 					end,
 					Palette.BusColor(index)
 				)
@@ -1413,19 +1457,22 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 				end
 				error("No untagged source called " .. name, 0)
 			end,
-			-- The Inputs view's strips: a source ID or a source's name, and how many copies each stands for
+			-- The Inputs view's strips: a source ID or a source's name, and how many streams each stands for
 			Entries = function()
 				local list = {}
 				for _, entry in entriesOf(Fusion.peek(sourceRoots)) do
 					local key = if typeof(entry.Key) == "string" then entry.Key else sourceInfo[entry.Key].Name
-					table.insert(list, { Key = key, Copies = entry.Copies, Roots = #entry.Roots, Space = entry.Space })
+					table.insert(
+						list,
+						{ Key = key, Streams = entry.Streams, Roots = #entry.Roots, Space = entry.Space }
+					)
 				end
 				return list
 			end,
-			-- Locates every copy of a source ID, or one copy; nil turns it off. Returns how many copies are marked
-			Locate = function(id: string?, copyId: string?)
+			-- Locates every stream of a source ID, or one stream; nil turns it off. Returns how many streams are marked
+			Locate = function(id: string?, streamId: string?)
 				if id then
-					locate:Set({ Id = id, CopyId = copyId, Name = id, Color = colors.Locate })
+					locate:Set({ Id = id, StreamId = streamId, Name = id, Color = colors.Locate })
 				else
 					locate:Set(nil)
 				end
@@ -1434,13 +1481,34 @@ local function Desk(plugin: Plugin, bridge: State.Bridge): () -> ()
 			Paging = function()
 				return Fusion.peek(paging)
 			end,
+			-- The open Player panel: an action (Start, Play, Pause, Stop, Loop, SetRegion, SetAssets, Next) or Read
+			PlayerControl = function(action: string, ...: any)
+				local control = playerControls[action]
+					or error("No Player panel action " .. action .. "; open one first", 0)
+				return control(...)
+			end,
+			-- Opens a view inside the selected strip: "Player", "Streams", or an insert's Id
+			Show = function(view: string)
+				local name = if view == "Player" then "\0player" elseif view == "Streams" then "\0streams" else view
+				local show = viewControls.Show or error("Nothing is open inside; Select a strip first", 0)
+				show(name)
+				task.wait()
+				return true
+			end,
+			-- Clicks a master strip's scribble: a bus name, or "Main"
+			Scribble = function(key: string)
+				openMix(if key == state.MainKey then nil else key)
+				task.wait()
+				return { Mix = Fusion.peek(mix), Selected = Fusion.peek(selected) }
+			end,
 			TurnPage = function(direction: number)
 				turnPage(direction)
 				task.wait()
 				return Fusion.peek(paging)
 			end,
+			-- As the mix keys do (nil: Home)
 			Mix = function(bus: string?)
-				mix:set(bus)
+				openMix(bus)
 				task.wait()
 				local names = {}
 				for _, root in Fusion.peek(sourceRoots) do

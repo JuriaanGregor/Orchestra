@@ -2,7 +2,8 @@
 --[[
 	The band-coloured EQ for an AudioEqualizer: each band (low shelf, mid band, high shelf) as a line in its own colour,
 	the summed curve on top in warm white, a soft fill under the selected band, a live spectrum (RTA) behind, and a
-	handle per band to drag. Up and down is gain; sideways moves the band's edge (MidRange, which the shelves share), or
+	handle per band to drag. The RTA is a smooth outline over a fill that fades towards the bottom, with a faint peak-hold
+	line above it. Up and down is gain; sideways moves the band's edge (MidRange, which the shelves share), or
 	the whole mid band.
 
 	The lines are Path2D, Roblox's vector line for UI: smooth and anti-aliased. Path2D has no fill, so the selected
@@ -17,6 +18,7 @@ local Fader = require(script.Parent.Fader)
 
 local Dependencies = require(script.Parent.Parent.Parent.Dependencies)
 local eqResponse = Dependencies.eqResponse
+local spectrumMath = require(script.Parent.Parent.Parent.Util.spectrum)
 
 local Children = Fusion.Children
 local Child = Fusion.Child
@@ -36,8 +38,8 @@ export type Props = {
 	OnSet: (prop: string, value: any) -> (),
 	Drag: Fader.Drag,
 	Selected: Fusion.Value<string>,
-	-- Spectrum bar heights, 0 to 1, low to high; empty when the RTA is off
-	Spectrum: Fusion.StateObject<{ number }>,
+	-- The RTA: per band, low to high, its level and its peak hold as heights from 0 to 1; empty when it's off
+	Spectrum: Fusion.StateObject<{ Level: { number }, Peak: { number } }>,
 	Bypassed: Fusion.StateObject<boolean>,
 	Height: number,
 	-- A later layer added or sets this EQ: the handles show it but don't move
@@ -53,6 +55,7 @@ local BANDS = {
 }
 local CURVE = Color3.fromHex("#F7EDC8")
 local RTA = Color3.fromHex("#B278FF")
+local RTA_PEAK = Color3.fromHex("#D9B8FF")
 
 -- The graph shows ±15 dB; the cards below can go further
 local RANGE = 15
@@ -60,7 +63,10 @@ local RANGE = 15
 local COLUMNS = 96
 -- Thin columns in the selected band's soft fill: fine enough that its edge follows the curve
 local FILL_COLUMNS = 200
-local BARS = 48
+-- RTA bands: one per curve point
+local BARS = COLUMNS
+-- The RTA's fill: finer columns, each sampled along the curve, so the fill follows the outline instead of stepping
+local RTA_FILL = COLUMNS * 3
 
 local function yOf(decibels: number): number
 	return 0.5 - math.clamp(decibels, -RANGE, RANGE) / RANGE * 0.5
@@ -93,6 +99,11 @@ local function EqGraph(scope: Scope, props: Props): Fusion.Child
 	end)
 
 	local graph: GuiObject? = nil
+	-- The graph's width in pixels, for columns placed on whole pixels
+	local graphSize = scope:Value(Vector2.zero)
+	local graphWidth = scope:Computed(function(use): number
+		return math.floor(use(graphSize).X)
+	end)
 	local children: { any } = {}
 
 	local selectedColor = scope:Computed(function(use)
@@ -113,6 +124,8 @@ local function EqGraph(scope: Scope, props: Props): Fusion.Child
 				Active = false,
 				Position = UDim2.fromScale(eqResponse.PositionOf(frequency), 0),
 				Size = UDim2.new(0, 1, 1, 0),
+				-- Over the fills, so the grid stays in view
+				ZIndex = 2,
 				BackgroundColor3 = Color3.fromHex("#2A2D33"),
 				BorderSizePixel = 0,
 			})
@@ -126,31 +139,92 @@ local function EqGraph(scope: Scope, props: Props): Fusion.Child
 				Active = false,
 				Position = UDim2.fromScale(0, yOf(decibels)),
 				Size = UDim2.new(1, 0, 0, 1),
+				ZIndex = 2,
 				BackgroundColor3 = if decibels == 0 then Color3.fromHex("#4A4E57") else Color3.fromHex("#22252B"),
 				BorderSizePixel = 0,
 			})
 		)
 	end
 
-	-- RTA bars, behind everything else
-	for index = 1, BARS do
+	-- The RTA, behind everything else: a fill that fades towards the bottom, under a smooth outline and a peak line
+	-- Solid columns, a colour gradient from the RTA's colour into the graph's background: see-through columns overlap
+	-- by a pixel and show as stripes. The grid is drawn over it
+	local rtaFade = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, RTA:Lerp(Palette.Colors.Track, 0.62)),
+		ColorSequenceKeypoint.new(1, Palette.Colors.Track),
+	})
+	for index = 1, RTA_FILL do
+		local x = (index - 0.5) / RTA_FILL
 		table.insert(
 			children,
 			scope:New("Frame")({
 				Name = "Rta" .. index,
 				Active = false,
 				AnchorPoint = Vector2.new(0, 1),
-				Position = UDim2.fromScale((index - 1) / BARS, 1),
+				Position = UDim2.fromScale((index - 1) / RTA_FILL, 1),
+				-- A pixel wider than its share, so neighbours meet without a seam
 				Size = scope:Computed(function(use)
-					local bars = use(props.Spectrum)
-					return UDim2.new(1 / BARS, -1, bars[index] or 0, 0)
+					local level = use(props.Spectrum).Level
+					return UDim2.new(1 / RTA_FILL, 1, spectrumMath.sample(level, x), 0)
 				end),
-				BackgroundColor3 = RTA,
-				BackgroundTransparency = 0.82,
+				BackgroundColor3 = Color3.new(1, 1, 1),
 				BorderSizePixel = 0,
+				[Children] = scope:New("UIGradient")({
+					Rotation = 90,
+					Color = rtaFade,
+				}),
 			})
 		)
 	end
+
+	-- A smooth Path2D through the RTA's points: `pick` gives the heights
+	local function rtaLine(
+		name: string,
+		color: Color3,
+		thickness: number,
+		transparency: number,
+		pick: (any) -> { number }
+	)
+		local path = scope:New("Path2D")({
+			Name = name,
+			Color3 = color,
+			Thickness = thickness,
+			Transparency = transparency,
+			ZIndex = 1,
+		}) :: Path2D
+		local function draw()
+			local heights = pick(Fusion.peek(props.Spectrum))
+			if #heights == 0 then
+				path.Visible = false
+				return
+			end
+			path.Visible = true
+			local points = {}
+			for index = 1, BARS do
+				points[index] = Vector2.new((index - 0.5) / BARS, 1 - (heights[index] or 0))
+			end
+			local handles = spectrumMath.tangents(points, 0.8)
+			local controls = {}
+			for index, point in points do
+				local handle = handles[index]
+				controls[index] = Path2DControlPoint.new(
+					UDim2.fromScale(point.X, point.Y),
+					UDim2.fromScale(handle.Left.X, handle.Left.Y),
+					UDim2.fromScale(handle.Right.X, handle.Right.Y)
+				)
+			end
+			path:SetControlPoints(controls)
+		end
+		draw()
+		table.insert(scope, scope:Observer(props.Spectrum):onChange(draw))
+		table.insert(children, path)
+	end
+	rtaLine("RtaOutline", RTA, 1.5, 0.35, function(value)
+		return value.Level
+	end)
+	rtaLine("RtaPeak", RTA_PEAK, 1, 0.78, function(value)
+		return value.Peak
+	end)
 
 	-- A soft fill under the selected band only, from the 0 dB line to its share: shows which area you're shaping.
 	-- Its own, finer columns, worked out once per change
@@ -165,6 +239,8 @@ local function EqGraph(scope: Scope, props: Props): Fusion.Child
 		end
 		return list
 	end)
+	-- See-through columns on whole pixels: each starts where the one before it ends, from the graph's width, so none
+	-- overlap (overlaps show as stripes) and none leave a gap
 	for index = 1, FILL_COLUMNS do
 		table.insert(
 			children,
@@ -172,10 +248,14 @@ local function EqGraph(scope: Scope, props: Props): Fusion.Child
 				Name = "Fill" .. index,
 				Active = false,
 				Position = scope:Computed(function(use)
-					return UDim2.fromScale((index - 1) / FILL_COLUMNS, math.min(use(fill)[index], 0.5))
+					local left = math.floor((index - 1) * use(graphWidth) / FILL_COLUMNS)
+					return UDim2.new(0, left, math.min(use(fill)[index], 0.5), 0)
 				end),
 				Size = scope:Computed(function(use)
-					return UDim2.new(1 / FILL_COLUMNS, 1, math.abs(use(fill)[index] - 0.5), 0)
+					local width = use(graphWidth)
+					local left = math.floor((index - 1) * width / FILL_COLUMNS)
+					local right = math.floor(index * width / FILL_COLUMNS)
+					return UDim2.new(0, right - left, math.abs(use(fill)[index] - 0.5), 0)
 				end),
 				BackgroundColor3 = selectedColor,
 				BackgroundTransparency = 0.8,
@@ -362,6 +442,7 @@ local function EqGraph(scope: Scope, props: Props): Fusion.Child
 		Size = UDim2.new(1, 0, 0, props.Height),
 		BackgroundColor3 = Palette.Colors.Track,
 		ClipsDescendants = true,
+		[Fusion.Out("AbsoluteSize")] = graphSize,
 		[Children] = Child({
 			scope:New("UICorner")({ CornerRadius = UDim.new(0, 6) }),
 			scope:New("UIStroke")({ Color = Palette.Colors.Line }),

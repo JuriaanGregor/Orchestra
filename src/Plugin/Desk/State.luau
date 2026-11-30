@@ -7,8 +7,8 @@
 	- Fader positions are read straight off the AudioFader instances every frame, so tweens show as they happen.
 	- Bus and Main faders are edits to the preset that's playing (the device's active preset), through an edit
 	  session. Nothing is stored: the edits last until the playtest stops.
-	- A source ID (a tagged sound, see Orchestra.Sources) has one fader for all its copies. It's an edit to the playing
-	  preset's Sources, like a bus fader, and reads back from the first copy's channel.
+	- A source ID (a tagged sound, see Orchestra.Sources) has one fader for all its streams. It's an edit to the playing
+	  preset's Sources, like a bus fader, and reads back from the first stream's channel.
 	- A fader is held when a later layer (an output profile or a snapshot) sets that volume: moving it in the playing
 	  preset would change nothing you hear.
 ]]
@@ -120,7 +120,7 @@ local function State(scope: Scope, bridge: Bridge)
 	local faderValues: { [string]: Fusion.Value<number> } = {}
 	local function faderInstance(key: string): AudioFader?
 		if ids.isValid(key) then
-			-- A source: its first copy's channel fader; every copy's fader is sent the same volume
+			-- A source: its first stream's channel fader; every stream's fader is sent the same volume
 			for _, channel in peek(desk).Channels do
 				if channel.SourceId == key and channel.Fader then
 					return channel.Fader
@@ -401,10 +401,10 @@ local function State(scope: Scope, bridge: Bridge)
 			end)
 		end,
 
-		-- The live copies of a source ID: each with its instance, copy ID, 2D or 3D, emitters, channel outputs, bus and
+		-- The live streams of a source ID: each with its instance, stream ID, 2D or 3D, emitters, channel outputs, bus and
 		-- the listener that hears it. Read from the engine when called
-		Copies = function(id: string): { any }
-			local ok, result = pcall(bridge.call, bridge, "GetCopies", id)
+		Streams = function(id: string): { any }
+			local ok, result = pcall(bridge.call, bridge, "GetStreams", id)
 			return if ok then result else {}
 		end,
 
@@ -429,7 +429,7 @@ local function State(scope: Scope, bridge: Bridge)
 					elseif isSource then (state.Mix.Sources or {})[subject]
 					else state.Mix.Buses[subject]
 				local folder = if isSource then nil else mixes:FindFirstChild("Inserts:" .. subject)
-				-- A source's inserts are on every copy's channel: the controls read the first copy's
+				-- A source's inserts are on every stream's channel: the controls read the first stream's
 				local firstCopy: { [string]: Instance } = {}
 				if isSource then
 					for _, channel in use(desk).Channels do
@@ -511,6 +511,28 @@ local function State(scope: Scope, bridge: Bridge)
 			end
 			refresh()
 		end,
+
+		-- An AudioPlayer's playlist, through the engine (it moves playlists on as players end): on every player given
+		SetPlaylist = function(players: { AudioPlayer }, assets: { string }, mode: string)
+			for _, player in players do
+				local ok, problem = pcall(bridge.call, bridge, "SetPlaylist", player, assets, mode)
+				if not ok then
+					complain(problem)
+					return
+				end
+			end
+		end,
+		ClearPlaylist = function(players: { AudioPlayer })
+			for _, player in players do
+				pcall(bridge.call, bridge, "ClearPlaylist", player)
+			end
+		end,
+		NextAsset = function(players: { AudioPlayer })
+			for _, player in players do
+				pcall(bridge.call, bridge, "NextAsset", player)
+			end
+		end,
+		Complain = complain,
 
 		Refresh = refresh,
 	}

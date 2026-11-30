@@ -10,6 +10,7 @@ local Palette = require(script.Parent.Parent.Palette)
 
 local Children = Fusion.Children
 local Child = Fusion.Child
+local OnEvent = Fusion.OnEvent
 
 type Scope = Fusion.Scope<typeof(Fusion)>
 type UsedAs<T> = Fusion.UsedAs<T>
@@ -23,6 +24,8 @@ export type Props = {
 	Badges: UsedAs<{ string }>,
 	Color: UsedAs<Color3>,
 	Changed: UsedAs<boolean>?,
+	-- Clicking the scribble: a bus master's opens that bus. Lights up a little under the mouse
+	OnActivated: (() -> ())?,
 	LayoutOrder: number?,
 }
 
@@ -56,6 +59,33 @@ local function Scribble(scope: Scope, props: Props): Fusion.Child
 
 		[Children] = Child({
 			scope:New("UICorner")({ CornerRadius = Palette.Corner }),
+
+			-- The whole scribble as one button, over its text
+			(function(): Fusion.Child
+				local onActivated = props.OnActivated
+				if not onActivated then
+					return {}
+				end
+				local hovering = scope:Value(false)
+				return scope:New("TextButton")({
+					Name = "Open",
+					ZIndex = 5,
+					AutoButtonColor = false,
+					Size = UDim2.fromScale(1, 1),
+					BackgroundColor3 = Color3.new(1, 1, 1),
+					BackgroundTransparency = scope:Computed(function(use)
+						return if use(hovering) then 0.82 else 1
+					end),
+					Text = "",
+					[OnEvent("MouseEnter")] = function()
+						hovering:set(true)
+					end,
+					[OnEvent("MouseLeave")] = function()
+						hovering:set(false)
+					end,
+					[OnEvent("Activated")] = onActivated,
+				})
+			end)(),
 
 			scope:New("Frame")({
 				Name = "Body",

@@ -1,16 +1,16 @@
 --!strict
 --[[
-	The live copies of a source ID: where each one is and what reaches the listener from it.
+	The live streams of a source ID: where each one is and what reaches the listener from it.
 
-	Every copy shares the source's mix (its fader, inserts, mute and solo), so the list has no controls for that. What
-	differs per copy is its place in the world and its own copy ID:
-	- 3D copies first, nearest first: the distance from the bus's listener, and the emitter
-	- 2D copies after them: no place, heard as they are
-	- "As heard": the copy's channel level times its emitter's audibility at the listener
-	  (AudioEmitter:GetAudibilityFor, distance and angle together). It's computed: the listener sums every copy, so one
-	  copy can't be measured on its own after distance. Copies the listener can't hear are greyed.
+	Every stream shares the source's mix (its fader, inserts, mute and solo), so the list has no controls for that. What
+	differs per stream is its place in the world and its own stream ID:
+	- 3D streams first, nearest first: the distance from the bus's listener, and the emitter
+	- 2D streams after them: no place, heard as they are
+	- "As heard": the stream's channel level times its emitter's audibility at the listener
+	  (AudioEmitter:GetAudibilityFor, distance and angle together). It's computed: the listener sums every stream, so one
+	  stream can't be measured on its own after distance. Streams the listener can't hear are greyed.
 
-	Locate marks every copy in the 3D view, or one copy from its row.
+	Locate marks every stream in the 3D view, or one stream from its row.
 ]]
 
 local RunService = game:GetService("RunService")
@@ -40,12 +40,12 @@ export type Props = {
 	LayoutOrder: number?,
 }
 
--- How often the copies are read again
+-- How often the streams are read again
 local REFRESH = 0.5
 -- Fixed sizes, like the strips: rows and columns never shrink to their text
 local ROW_HEIGHT = 30
 local COLUMNS = {
-	{ Title = "COPY", Width = 70 },
+	{ Title = "STREAM", Width = 70 },
 	{ Title = "SPACE", Width = 56 },
 	{ Title = "DISTANCE", Width = 90 },
 	{ Title = "EMITTER", Width = 170 },
@@ -53,9 +53,9 @@ local COLUMNS = {
 	{ Title = "", Width = 70 },
 }
 
-type Copy = {
+type Stream = {
 	Instance: Instance,
-	CopyId: string?,
+	StreamId: string?,
 	Space: "2D" | "3D",
 	Emitters: { AudioEmitter },
 	Outs: { Instance },
@@ -63,15 +63,15 @@ type Copy = {
 	Listener: AudioListener?,
 }
 
--- The distance from a copy's nearest emitter to its listener, in studs
-local function distanceOf(copy: Copy): number?
-	local to = positions.of(copy.Listener)
+-- The distance from a stream's nearest emitter to its listener, in studs
+local function distanceOf(stream: Stream): number?
+	local to = positions.of(stream.Listener)
 	if not to then
 		local camera = workspace.CurrentCamera
 		to = camera and camera.CFrame.Position
 	end
 	local nearest: number? = nil
-	for _, emitter in copy.Emitters do
+	for _, emitter in stream.Emitters do
 		local from = positions.of(emitter)
 		if from and to then
 			local distance = (from - to).Magnitude
@@ -81,17 +81,17 @@ local function distanceOf(copy: Copy): number?
 	return nearest
 end
 
--- How much of a copy reaches its listener, 0 to 1: the loudest of its emitters; 1 for a 2D copy
-local function audibilityOf(copy: Copy): number?
-	if copy.Space == "2D" then
+-- How much of a stream reaches its listener, 0 to 1: the loudest of its emitters; 1 for a 2D stream
+local function audibilityOf(stream: Stream): number?
+	if stream.Space == "2D" then
 		return 1
 	end
-	local listener = copy.Listener
+	local listener = stream.Listener
 	if not listener then
 		return nil
 	end
 	local best: number? = nil
-	for _, emitter in copy.Emitters do
+	for _, emitter in stream.Emitters do
 		local ok, value = pcall(function()
 			return emitter:GetAudibilityFor(listener)
 		end)
@@ -156,15 +156,15 @@ local function locateKey(
 	})
 end
 
-local function CopiesList(scope: Scope, props: Props): Fusion.Child
+local function StreamsList(scope: Scope, props: Props): Fusion.Child
 	local colors = Palette.Colors
-	local copies = scope:Value({} :: { Copy })
+	local streams = scope:Value({} :: { Stream })
 
-	-- 3D copies nearest first, then 2D copies; by copy ID within each
-	local function sorted(list: { Copy }): { Copy }
-		local distances: { [Copy]: number } = {}
-		for _, copy in list do
-			distances[copy] = distanceOf(copy) or math.huge
+	-- 3D streams nearest first, then 2D streams; by stream ID within each
+	local function sorted(list: { Stream }): { Stream }
+		local distances: { [Stream]: number } = {}
+		for _, stream in list do
+			distances[stream] = distanceOf(stream) or math.huge
 		end
 		table.sort(list, function(a, b)
 			if a.Space ~= b.Space then
@@ -173,13 +173,13 @@ local function CopiesList(scope: Scope, props: Props): Fusion.Child
 			if distances[a] ~= distances[b] then
 				return distances[a] < distances[b]
 			end
-			return (a.CopyId or "") < (b.CopyId or "")
+			return (a.StreamId or "") < (b.StreamId or "")
 		end)
 		return list
 	end
 
 	local function read()
-		copies:set(sorted(props.State.Copies(props.Id)))
+		streams:set(sorted(props.State.Streams(props.Id)))
 	end
 	read()
 	local elapsed = 0
@@ -194,22 +194,22 @@ local function CopiesList(scope: Scope, props: Props): Fusion.Child
 		end)
 	)
 
-	-- Rebuild the rows only when the copies or their order change, not on every read
+	-- Rebuild the rows only when the streams or their order change, not on every read
 	local order = scope:Computed(function(use): string
 		local keys = {}
-		for _, copy in use(copies) do
-			table.insert(keys, (copy.CopyId or "?") .. ":" .. copy.Space .. ":" .. #copy.Outs)
+		for _, stream in use(streams) do
+			table.insert(keys, (stream.StreamId or "?") .. ":" .. stream.Space .. ":" .. #stream.Outs)
 		end
 		return table.concat(keys, "|")
 	end)
 
-	local function row(innerScope: Scope, copy: Copy, index: number)
-		local distance = innerScope:Value(distanceOf(copy))
-		local audibility = innerScope:Value(audibilityOf(copy))
+	local function row(innerScope: Scope, stream: Stream, index: number)
+		local distance = innerScope:Value(distanceOf(stream))
+		local audibility = innerScope:Value(audibilityOf(stream))
 		local level = innerScope:Value(-math.huge)
 
-		-- The channel's level: what this copy sends, before distance
-		local tap = copy.Outs[1] or (if copy.Instance:IsA("AudioEmitter") then nil else copy.Instance)
+		-- The channel's level: what this stream sends, before distance
+		local tap = stream.Outs[1] or (if stream.Instance:IsA("AudioEmitter") then nil else stream.Instance)
 		if tap then
 			local stop = props.Taps:listen(tap, function(reading)
 				level:set(reading.Rms)
@@ -219,8 +219,8 @@ local function CopiesList(scope: Scope, props: Props): Fusion.Child
 		table.insert(
 			innerScope,
 			RunService.Heartbeat:Connect(function()
-				distance:set(distanceOf(copy))
-				audibility:set(audibilityOf(copy))
+				distance:set(distanceOf(stream))
+				audibility:set(audibilityOf(stream))
 			end)
 		)
 
@@ -242,15 +242,15 @@ local function CopiesList(scope: Scope, props: Props): Fusion.Child
 			return if use(quiet) then colors.TextDim else colors.TextSoft
 		end)
 
-		local firstEmitter = copy.Emitters[1]
+		local firstEmitter = stream.Emitters[1]
 		local holder = firstEmitter and firstEmitter.Parent
-		local emitterName = if copy.Space == "2D"
-			then "into " .. (copy.Bus or "the bus")
+		local emitterName = if stream.Space == "2D"
+			then "into " .. (stream.Bus or "the bus")
 			elseif firstEmitter then (if holder then holder.Name else "?") .. " › " .. firstEmitter.Name
 			else "—"
 
 		return innerScope:New("Frame")({
-			Name = copy.CopyId or "?",
+			Name = stream.StreamId or "?",
 			LayoutOrder = index + 1,
 			BackgroundColor3 = if index % 2 == 0 then colors.Strip else colors.Bar,
 			BackgroundTransparency = 0,
@@ -262,17 +262,17 @@ local function CopiesList(scope: Scope, props: Props): Fusion.Child
 					SortOrder = Enum.SortOrder.LayoutOrder,
 				}),
 				innerScope:New("UIPadding")({ PaddingLeft = UDim.new(0, 10) }),
-				cell(innerScope, copy.CopyId or "?", 1, {
+				cell(innerScope, stream.StreamId or "?", 1, {
 					Font = Palette.Fonts.Bold,
 					Color = innerScope:Computed(function(use)
 						return if use(quiet) then colors.TextDim else colors.Text
 					end),
 				}),
-				cell(innerScope, copy.Space, 2, { Color = textColor }),
+				cell(innerScope, stream.Space, 2, { Color = textColor }),
 				cell(
 					innerScope,
 					innerScope:Computed(function(use)
-						if copy.Space == "2D" then
+						if stream.Space == "2D" then
 							return "—"
 						end
 						local studs = use(distance)
@@ -283,17 +283,17 @@ local function CopiesList(scope: Scope, props: Props): Fusion.Child
 				),
 				cell(innerScope, emitterName, 4, { Color = textColor }),
 				cell(innerScope, heard, 5, { Font = Palette.Fonts.Bold, Color = textColor }),
-				if copy.Space == "3D"
+				if stream.Space == "3D"
 					then locateKey(
 						innerScope,
 						innerScope:Computed(function(use)
 							local target = use(props.Locating)
-							return target ~= nil and target.Id == props.Id and target.CopyId == copy.CopyId
+							return target ~= nil and target.Id == props.Id and target.StreamId == stream.StreamId
 						end),
 						function()
 							props.Locate:Toggle({
 								Id = props.Id,
-								CopyId = copy.CopyId,
+								StreamId = stream.StreamId,
 								Name = props.Name,
 								Color = props.Color,
 							})
@@ -308,10 +308,10 @@ local function CopiesList(scope: Scope, props: Props): Fusion.Child
 
 	local rows = scope:Computed(function(use, innerScope: Scope): Fusion.Child
 		use(order)
-		local list = peek(copies)
+		local list = peek(streams)
 		local children = {}
-		for index, copy in list do
-			table.insert(children, row(innerScope, copy, index))
+		for index, stream in list do
+			table.insert(children, row(innerScope, stream, index))
 		end
 		if #list == 0 then
 			table.insert(
@@ -321,7 +321,7 @@ local function CopiesList(scope: Scope, props: Props): Fusion.Child
 					LayoutOrder = 2,
 					BackgroundTransparency = 1,
 					Size = UDim2.new(1, 0, 0, ROW_HEIGHT),
-					Text = "No copies of " .. props.Id .. " are in the world right now.",
+					Text = "No streams of " .. props.Id .. " are in the world right now.",
 					FontFace = Palette.Fonts.Body,
 					TextSize = 13,
 					TextColor3 = colors.TextQuiet,
@@ -338,18 +338,23 @@ local function CopiesList(scope: Scope, props: Props): Fusion.Child
 	end
 
 	local count = scope:Computed(function(use): string
-		local list = use(copies)
+		local list = use(streams)
 		local spatial = 0
-		for _, copy in list do
-			if copy.Space == "3D" then
+		for _, stream in list do
+			if stream.Space == "3D" then
 				spatial += 1
 			end
 		end
-		return string.format("%d %s live · %d in the world", #list, if #list == 1 then "copy" else "copies", spatial)
+		return string.format(
+			"%d %s live · %d in the world",
+			#list,
+			if #list == 1 then "stream" else "streams",
+			spatial
+		)
 	end)
 
 	return scope:New("Frame")({
-		Name = "Copies",
+		Name = "Streams",
 		LayoutOrder = props.LayoutOrder,
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
@@ -381,7 +386,7 @@ local function CopiesList(scope: Scope, props: Props): Fusion.Child
 						scope,
 						scope:Computed(function(use)
 							local target = use(props.Locating)
-							return target ~= nil and target.Id == props.Id and target.CopyId == nil
+							return target ~= nil and target.Id == props.Id and target.StreamId == nil
 						end),
 						function()
 							props.Locate:Toggle({ Id = props.Id, Name = props.Name, Color = props.Color })
@@ -394,7 +399,7 @@ local function CopiesList(scope: Scope, props: Props): Fusion.Child
 						BackgroundTransparency = 1,
 						AutomaticSize = Enum.AutomaticSize.X,
 						Size = UDim2.fromOffset(0, 24),
-						Text = "Every copy shares this mix. As heard is computed: the channel's level times the emitter's audibility at the listener.",
+						Text = "Every stream shares this mix. As heard is computed: the channel's level times the emitter's audibility at the listener.",
 						FontFace = Palette.Fonts.Body,
 						TextSize = 11,
 						TextColor3 = colors.TextDim,
@@ -434,4 +439,4 @@ local function CopiesList(scope: Scope, props: Props): Fusion.Child
 	})
 end
 
-return CopiesList
+return StreamsList

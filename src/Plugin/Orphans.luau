@@ -5,9 +5,9 @@
 	taken out of the presets.
 
 	An ID can't be called orphaned from edit mode alone: the game may tag it in code, on sounds that only exist while
-	it runs. So the desk records, per playtest, which IDs had live copies and where every preset's module is (a plugin
+	it runs. So the desk records, per playtest, which IDs had live streams and where every preset's module is (a plugin
 	setting, like PendingStores). An ID is listed when a preset sets it, it isn't tagged in the place, and it had no
-	copy during the last playtest in this place. Review says it may still be tagged by code that didn't run.
+	stream during the last playtest in this place. Review says it may still be tagged by code that didn't run.
 ]]
 
 local KEY = "Orchestra_LastPlaytestSources"
@@ -15,7 +15,7 @@ local KEY = "Orchestra_LastPlaytestSources"
 export type Record = {
 	Place: { PlaceId: number, Name: string },
 	At: number,
-	-- Source IDs that had a live copy at some point in the playtest
+	-- Source IDs that had a live stream at some point in the playtest
 	Seen: { string },
 	-- Every registered preset with a module, and that module's path in edit mode
 	Presets: { { Name: string, Path: { string } } },

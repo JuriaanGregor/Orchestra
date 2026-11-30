@@ -2,8 +2,8 @@
 --[[
 	Inside a source, a source ID, a bus or Main: its signal flow left to right, its inserts, and the selected insert's
 	controls. An Equalizer gets the band-coloured EQ graph and band cards; other types get sliders. "+" adds an insert
-	at the end. A source ID (every copy of a tagged sound) starts with its Copies: where each copy is, and what reaches
-	the listener from it. Its inserts are on every copy, through the edit session like a bus's.
+	at the end. A source ID (every stream of a tagged sound) starts with its Streams: where each stream is, and what reaches
+	the listener from it. Its inserts are on every stream, through the edit session like a bus's.
 
 	Processing works at both levels: a bus's (or Main's) inserts change the playing preset through the edit session; a
 	source's go into its own channel, which it gets on its first insert. Everything is live only.
@@ -17,10 +17,12 @@ local Params = require(script.Parent.Parent.Params)
 local Fader = require(script.Parent.Fader)
 local Slider = require(script.Parent.Slider)
 local EqGraph = require(script.Parent.EqGraph)
-local CopiesList = require(script.Parent.CopiesList)
+local StreamsList = require(script.Parent.StreamsList)
+local PlayerPanel = require(script.Parent.PlayerPanel)
 
 local Dependencies = require(script.Parent.Parent.Parent.Dependencies)
 local eqResponse = Dependencies.eqResponse
+local spectrumMath = require(script.Parent.Parent.Parent.Util.spectrum)
 
 local Children = Fusion.Children
 local Child = Fusion.Child
@@ -45,16 +47,33 @@ export type Props = {
 	-- For a source ID: Locate, and what it marks now
 	Locate: any?,
 	Locating: Fusion.StateObject<any>?,
-	-- For a source without an ID: gives it one (a new one with nil, or joins `id` as a copy), and the IDs on its bus
+	-- For a source without an ID: gives it one (a new one with nil, or joins `id` as a stream), and the IDs on its bus
 	OnAssignId: ((id: string?) -> ())?,
+	-- The AudioPlayers at the start of a source's layer (every stream's), for the Player panel; read when needed
+	Players: (() -> { AudioPlayer })?,
+	-- Filled with the Player panel's actions while it's open, for the desk's test hooks
+	PlayerControls: { [string]: any }?,
+	-- Filled with `Show(view)`, which opens a view inside (an insert's Id, or the Player or Streams view), for the hooks
+	ViewControls: { [string]: any }?,
 	JoinIds: { { Id: string, Name: string } }?,
 	OnBack: () -> (),
 }
 
 local RTA_INTERVAL = 0.05
+-- The RTA: how fast a band falls back (dB per second), how long a peak holds (seconds), how fast it falls after
+local RTA_RELEASE = 30
+local RTA_HOLD = 1.2
+local RTA_PEAK_RELEASE = 12
+-- The dB the RTA shows, bottom to top
+local RTA_FLOOR = -90
+local RTA_CEILING = -10
+-- Spectrum bins run evenly from 0 Hz to the Nyquist frequency (24 kHz at 48 kHz)
+local NYQUIST = 24000
 
--- The Copies view of a source ID, in the insert selection (insert Ids are effect names, so they can't clash)
-local COPIES = "\0copies"
+-- The Streams view of a source ID, in the insert selection (insert Ids are effect names, so they can't clash)
+local STREAMS = "\0streams"
+-- The Player panel, the same way
+local PLAYER = "\0player"
 
 local function key(
 	scope: Scope,
@@ -152,18 +171,23 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 	end)
 
 	local selectedInsert = scope:Value("")
+	if props.ViewControls then
+		props.ViewControls.Show = function(view: string)
+			selectedInsert:set(view)
+		end
+	end
 	local rtaOn = scope:Value(true)
 
 	-- Select the first insert, or "+" when there are none, whenever the list changes and the selection is gone
 	local function reselect()
 		local list = peek(inserts)
 		local current = peek(selectedInsert)
-		if current == "+" or current == COPIES then
+		if current == "+" or current == STREAMS or current == PLAYER then
 			return
 		end
-		-- A source ID opens on its copies
+		-- A source ID opens on its streams
 		if current == "" and props.Kind == "Source" then
-			selectedInsert:set(COPIES)
+			selectedInsert:set(STREAMS)
 			return
 		end
 		for _, insert in list do
@@ -194,7 +218,7 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 	elseif props.Kind == "Source" then
 		before, after = {}, { "Fader", "Mute", "→ " .. (props.Bus or "bus") }
 	else
-		before, after = { "Stream" }, { "Fader", "Mute", "→ " .. (props.Bus or "bus") }
+		before, after = {}, { "Fader", "Mute", "→ " .. (props.Bus or "bus") }
 	end
 
 	local function fixedStage(innerScope: Scope, text: string, order: number)
@@ -249,17 +273,38 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 			table.insert(children, fixedStage(innerScope, text, order))
 			arrow()
 		end
-		-- A source ID's copies: every one feeds the same chain
+		-- A source's player, at the start of its layer: what it plays, transport and looping
+		if props.Players then
+			order += 1
+			table.insert(
+				children,
+				key(innerScope, "Player", {
+					Active = innerScope:Computed(function(inner)
+						return inner(selectedInsert) == PLAYER
+					end),
+					OnActivated = function()
+						selectedInsert:set(PLAYER)
+					end,
+					Order = order,
+				})
+			)
+			arrow()
+		elseif props.Kind == "Channel" then
+			order += 1
+			table.insert(children, fixedStage(innerScope, "Stream", order))
+			arrow()
+		end
+		-- A source ID's streams: every one feeds the same chain
 		if props.Kind == "Source" then
 			order += 1
 			table.insert(
 				children,
-				key(innerScope, "Copies", {
+				key(innerScope, "Streams", {
 					Active = innerScope:Computed(function(inner)
-						return inner(selectedInsert) == COPIES
+						return inner(selectedInsert) == STREAMS
 					end),
 					OnActivated = function()
-						selectedInsert:set(COPIES)
+						selectedInsert:set(STREAMS)
 					end,
 					Order = order,
 				})
@@ -449,7 +494,8 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 
 		-- The EQ: graph, then one card per band
 		local selectedBand = innerScope:Value("Mid")
-		local spectrum = innerScope:Value({} :: { number })
+		local spectrum = innerScope:Value({ Level = {}, Peak = {} } :: { Level: { number }, Peak: { number } })
+		local ballistics = spectrumMath.newBallistics(EqGraph.Bars)
 		local analyzer = (props.Taps :: any):spectrum(instance)
 		table.insert(innerScope, analyzer)
 		local elapsed = 0
@@ -460,10 +506,12 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 				if elapsed < RTA_INTERVAL then
 					return
 				end
+				local step = elapsed
 				elapsed = 0
 				if not peek(rtaOn) then
-					if #peek(spectrum) > 0 then
-						spectrum:set({})
+					if #peek(spectrum).Level > 0 then
+						spectrum:set({ Level = {}, Peak = {} })
+						ballistics = spectrumMath.newBallistics(EqGraph.Bars)
 					end
 					return
 				end
@@ -473,16 +521,19 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 				if not ok or #bins == 0 then
 					return
 				end
-				local bars = {}
+				-- Bands across the log range, a meter's release, and a peak hold
+				-- Smoothed a little across frequency, so the top end, with few bins per band, doesn't wriggle
+				local bands = spectrumMath.smooth(
+					spectrumMath.bands(bins, EqGraph.Bars, eqResponse.MinFrequency, eqResponse.MaxFrequency, NYQUIST),
+					2
+				)
+				spectrumMath.step(ballistics, bands, step, RTA_RELEASE, RTA_HOLD, RTA_PEAK_RELEASE)
+				local level, peakLine = {}, {}
 				for index = 1, EqGraph.Bars do
-					local frequency = eqResponse.FrequencyAt((index - 0.5) / EqGraph.Bars)
-					-- Spectrum bins run evenly from 0 Hz to the Nyquist frequency (24 kHz at 48 kHz)
-					local bin = math.clamp(math.floor(frequency / 24000 * #bins) + 1, 1, #bins)
-					local magnitude = bins[bin]
-					local decibels = if magnitude > 0 then 20 * math.log10(magnitude) else -120
-					bars[index] = math.clamp((decibels + 90) / 80, 0, 1)
+					level[index] = spectrumMath.height(ballistics.Level[index], RTA_FLOOR, RTA_CEILING)
+					peakLine[index] = spectrumMath.height(ballistics.Peak[index], RTA_FLOOR, RTA_CEILING)
 				end
-				spectrum:set(bars)
+				spectrum:set({ Level = level, Peak = peakLine })
 			end)
 		)
 
@@ -735,8 +786,18 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 		local id = use(selectedInsert)
 		if id == "+" then
 			return addGrid(innerScope)
-		elseif id == COPIES then
-			return CopiesList(innerScope, {
+		elseif id == PLAYER and props.Players then
+			return PlayerPanel(innerScope, {
+				State = state,
+				Drag = props.Drag,
+				Name = props.Name,
+				Color = props.Color,
+				Players = props.Players,
+				Controls = props.PlayerControls,
+				LayoutOrder = 1,
+			})
+		elseif id == STREAMS then
+			return StreamsList(innerScope, {
 				State = state,
 				Taps = props.Taps,
 				Id = target,
@@ -756,7 +817,7 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 
 	local kindText = if props.Kind == "Channel"
 		then "Source on " .. (props.Bus or "?")
-		elseif props.Kind == "Source" then target .. " on " .. (props.Bus or "?") .. " · every copy"
+		elseif props.Kind == "Source" then target .. " on " .. (props.Bus or "?") .. " · every stream"
 		elseif props.Kind == "Main" then "The Main layer"
 		else "Bus"
 
@@ -803,7 +864,7 @@ local function InsideView(scope: Scope, props: Props): Fusion.Child
 						Order = 3,
 					}),
 					label(scope, kindText .. " · live only", { Color = colors.TextQuiet, Order = 4 }),
-					-- A source without an ID: Assign ID, or join one already on this bus as another copy
+					-- A source without an ID: Assign ID, or join one already on this bus as another stream
 					if props.OnAssignId
 						then key(scope, "Assign ID", {
 							OnActivated = function()

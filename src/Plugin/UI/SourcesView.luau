@@ -1,9 +1,9 @@
 --!strict
 --[[
 	The Sources panel (edit mode): the place's patch list. Every source ID in the place with the sounds that carry it,
-	and the keys to tag the selected sounds: with a new ID, or with an ID that's already here (they join it as copies).
+	and the keys to tag the selected sounds: with a new ID, or with an ID that's already here (they join it as streams).
 
-	A source whose copies play different sounds is flagged: most likely a Studio Duplicate kept the ID. The odd copies
+	A source whose streams play different sounds is flagged: most likely a Studio Duplicate kept the ID. The odd streams
 	get a New ID key that gives them their own.
 
 	Also where you choose how source IDs assigned on the desk during a playtest come back: waiting in Review for you to
@@ -42,7 +42,7 @@ export type Props = {
 	OnTag: (id: string?) -> (),
 	OnSelect: (instances: { Instance }) -> (),
 	OnUntag: (instances: { Instance }) -> (),
-	-- Gives one copy a source ID of its own
+	-- Gives one stream a source ID of its own
 	OnNewId: (instance: Instance) -> (),
 	OnSetMode: (mode: PendingTags.Mode) -> (),
 }
@@ -59,17 +59,17 @@ local function Row(scope: Scope, theme: Theme, order: number, children: { any })
 	})
 end
 
-local function CopyRow(scope: Scope, props: Props, copy: any, order: number)
+local function CopyRow(scope: Scope, props: Props, stream: any, order: number)
 	local theme = props.Theme
 	return scope:New("Frame")({
-		Name = copy.CopyId or "?",
+		Name = stream.StreamId or "?",
 		LayoutOrder = order,
 		BackgroundTransparency = 1,
 		Size = UDim2.new(1, 0, 0, theme.ButtonHeight),
 		[Children] = Child({
 			List(scope, 8, true),
 			Label(scope, theme, {
-				Text = copy.CopyId or "—",
+				Text = stream.StreamId or "—",
 				Font = theme.Fonts.Mono,
 				Size = theme.TextSize.Small,
 				Width = UDim.new(0, 36),
@@ -77,10 +77,10 @@ local function CopyRow(scope: Scope, props: Props, copy: any, order: number)
 				LayoutOrder = 1,
 			}),
 			Label(scope, theme, {
-				Text = copy.Instance:GetFullName(),
-				Color = if copy.Odd then theme.Color(Color.WarningText) else theme.Color(Color.SubText),
+				Text = stream.Instance:GetFullName(),
+				Color = if stream.Odd then theme.Color(Color.WarningText) else theme.Color(Color.SubText),
 				Size = theme.TextSize.Small,
-				Width = UDim.new(1, if copy.Odd then -270 else -190),
+				Width = UDim.new(1, if stream.Odd then -270 else -190),
 				Wrap = false,
 				LayoutOrder = 2,
 			}),
@@ -88,23 +88,23 @@ local function CopyRow(scope: Scope, props: Props, copy: any, order: number)
 				Text = "Select",
 				LayoutOrder = 3,
 				OnActivated = function()
-					props.OnSelect({ copy.Instance })
+					props.OnSelect({ stream.Instance })
 				end,
 			}),
 			Button(scope, theme, {
 				Text = "Untag",
 				LayoutOrder = 4,
 				OnActivated = function()
-					props.OnUntag({ copy.Instance })
+					props.OnUntag({ stream.Instance })
 				end,
 			}),
-			if copy.Odd
+			if stream.Odd
 				then Button(scope, theme, {
 					Text = "New ID",
 					Primary = true,
 					LayoutOrder = 5,
 					OnActivated = function()
-						props.OnNewId(copy.Instance)
+						props.OnNewId(stream.Instance)
 					end,
 				}) :: Fusion.Child
 				else {},
@@ -115,13 +115,13 @@ end
 local function SourceCard(scope: Scope, props: Props, group: Tagging.Tagged, order: number)
 	local theme = props.Theme
 	local instances = {}
-	for _, copy in group.Copies do
-		table.insert(instances, copy.Instance)
+	for _, stream in group.Streams do
+		table.insert(instances, stream.Instance)
 	end
 
 	local rows = {}
-	for index, copy in group.Copies do
-		table.insert(rows, CopyRow(scope, props, copy, 10 + index))
+	for index, stream in group.Streams do
+		table.insert(rows, CopyRow(scope, props, stream, 10 + index))
 	end
 
 	return scope:New("Frame")({
@@ -158,7 +158,7 @@ local function SourceCard(scope: Scope, props: Props, group: Tagging.Tagged, ord
 					LayoutOrder = 2,
 				}),
 				Label(scope, theme, {
-					Text = if #group.Copies == 1 then "1 copy" else string.format("%d copies", #group.Copies),
+					Text = if #group.Streams == 1 then "1 stream" else string.format("%d streams", #group.Streams),
 					Color = theme.Color(Color.DimmedText),
 					Size = theme.TextSize.Small,
 					Width = UDim.new(0, 0),
@@ -168,7 +168,7 @@ local function SourceCard(scope: Scope, props: Props, group: Tagging.Tagged, ord
 			}),
 			if group.Mixed
 				then Label(scope, theme, {
-					Text = "⚠ These copies don't all play the same sound. A Duplicate in Studio copies the ID too: give the odd ones their own with New ID, or keep them if they're meant to share this mix.",
+					Text = "⚠ These streams don't all play the same sound. A Duplicate in Studio copies the ID too: give the odd ones their own with New ID, or keep them if they're meant to share this mix.",
 					Color = theme.Color(Color.WarningText),
 					Size = theme.TextSize.Small,
 					LayoutOrder = 2,
@@ -213,10 +213,10 @@ local function SourcesView(scope: Scope, props: Props)
 		local parts = {}
 		for _, group in use(props.Tagged) do
 			table.insert(parts, group.Id .. "=" .. group.Name)
-			for _, copy in group.Copies do
+			for _, stream in group.Streams do
 				table.insert(
 					parts,
-					(copy.CopyId or "?") .. "@" .. copy.Instance:GetFullName() .. (if copy.Odd then "!" else "")
+					(stream.StreamId or "?") .. "@" .. stream.Instance:GetFullName() .. (if stream.Odd then "!" else "")
 				)
 			end
 		end
@@ -265,7 +265,7 @@ local function SourcesView(scope: Scope, props: Props)
 				LayoutOrder = 1,
 			}),
 			Label(scope, theme, {
-				Text = "A source ID lets the mix find a sound again after streaming, respawns and new sessions. Tag the stream (AudioPlayer, TTS, mic) or its emitter. Sounds tagged together are copies of one source and share its mix.",
+				Text = "A source ID lets the mix find a sound again after streaming, respawns and new sessions. Tag the stream (AudioPlayer, TTS, mic) or its emitter. Sounds tagged together are streams of one source and share its mix.",
 				Color = theme.Color(Color.SubText),
 				Size = theme.TextSize.Small,
 				LayoutOrder = 2,

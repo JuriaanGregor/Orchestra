@@ -1,12 +1,12 @@
 --!strict
 --[[
-	Locate: marks where a source's copies are, in the playtest's 3D view. Each 3D copy gets a Highlight on what holds
-	its emitter, in the strip's colour, and a label with its source ID and copy ID (`Torch-BDFHW · KBN`: the strip's ID,
-	then the copy's own) and its distance to the listener.
+	Locate: marks where a source's streams are, in the playtest's 3D view. Each 3D stream gets a Highlight on what holds
+	its emitter, in the strip's colour, and a label with its source ID and stream ID (`Torch-BDFHW · KBN`: the strip's ID,
+	then the stream's own) and its distance to the listener.
 
 	The marks are the desk's own: made on the playtest client in one folder (workspace.OrchestraDeskLocate), changed
-	as copies come and go, and removed when Locate is turned off or the desk closes. 2D copies have no place, so they
-	get no mark. Roblox shows at most 31 Highlights at once; past that, copies get the label only.
+	as streams come and go, and removed when Locate is turned off or the desk closes. 2D streams have no place, so they
+	get no mark. Roblox shows at most 31 Highlights at once; past that, streams get the label only.
 ]]
 
 local RunService = game:GetService("RunService")
@@ -16,7 +16,7 @@ local Dependencies = require(script.Parent.Parent.Dependencies)
 local ids = Dependencies.ids
 local positions = require(script.Parent.positions)
 
--- How often the copies are read again, and the labels' distances updated
+-- How often the streams are read again, and the labels' distances updated
 local REFRESH = 0.5
 local MAX_HIGHLIGHTS = 31
 
@@ -25,8 +25,8 @@ local LABEL_SIZE = UDim2.fromOffset(200, 40)
 
 export type Target = {
 	Id: string,
-	-- Only this copy; nil for every copy
-	CopyId: string?,
+	-- Only this stream; nil for every stream
+	StreamId: string?,
 	Name: string,
 	Color: Color3,
 }
@@ -42,10 +42,10 @@ type Mark = {
 local Locate = {}
 Locate.__index = Locate
 
--- `copies` reads the live copies of a source ID (State.Copies)
-function Locate.new(copies: (id: string) -> { any })
+-- `streams` reads the live streams of a source ID (State.Streams)
+function Locate.new(streams: (id: string) -> { any })
 	local self = setmetatable({}, Locate)
-	self._copies = copies
+	self._streams = streams
 	self._target = nil :: Target?
 	self._marks = {} :: { [Instance]: Mark }
 	self._folder = nil :: Folder?
@@ -179,7 +179,7 @@ function Locate._unmark(self: any, key: Instance)
 	end
 end
 
--- Reads the copies again: marks new ones, drops gone ones, updates distances
+-- Reads the streams again: marks new ones, drops gone ones, updates distances
 function Locate._refresh(self: any)
 	local target = self._target :: Target?
 	if not target then
@@ -194,23 +194,23 @@ function Locate._refresh(self: any)
 		end
 	end
 
-	for _, copy in self._copies(target.Id) do
-		if target.CopyId and copy.CopyId ~= target.CopyId then
+	for _, stream in self._streams(target.Id) do
+		if target.StreamId and stream.StreamId ~= target.StreamId then
 			continue
 		end
-		local emitter = copy.Emitters and copy.Emitters[1]
-		if copy.Space ~= "3D" or not emitter then
+		local emitter = stream.Emitters and stream.Emitters[1]
+		if stream.Space ~= "3D" or not emitter then
 			continue
 		end
-		local key = copy.Instance :: Instance
+		local key = stream.Instance :: Instance
 		seen[key] = true
 		local mark = self._marks[key]
 		if mark then
 			mark.Distance.Text = distanceText(mark.Emitter, mark.Listener)
 		else
-			-- The strip's ID, then this copy's own
-			local title = ids.format(target.Id, copy.CopyId or "?")
-			self:_mark(key, emitter, copy.Listener, title, highlights < MAX_HIGHLIGHTS)
+			-- The strip's ID, then this stream's own
+			local title = ids.format(target.Id, stream.StreamId or "?")
+			self:_mark(key, emitter, stream.Listener, title, highlights < MAX_HIGHLIGHTS)
 			if self._marks[key].Highlight then
 				highlights += 1
 			end
@@ -229,7 +229,7 @@ function Locate.Get(self: any): Target?
 	return self._target
 end
 
--- Locates `target` (every copy of a source, or one copy), or turns Locate off with nil
+-- Locates `target` (every stream of a source, or one stream), or turns Locate off with nil
 function Locate.Set(self: any, target: Target?)
 	for key in self._marks do
 		self:_unmark(key)
@@ -247,7 +247,7 @@ end
 -- Turns Locate on for `target`, or off when it's already what's located
 function Locate.Toggle(self: any, target: Target)
 	local current = self._target :: Target?
-	if current and current.Id == target.Id and current.CopyId == target.CopyId then
+	if current and current.Id == target.Id and current.StreamId == target.StreamId then
 		self:Set(nil)
 	else
 		self:Set(target)
@@ -265,7 +265,7 @@ function Locate.OnChanged(self: any, listener: (Target?) -> ()): () -> ()
 	end
 end
 
--- How many copies are marked now
+-- How many streams are marked now
 function Locate.Count(self: any): number
 	local count = 0
 	for _ in self._marks do

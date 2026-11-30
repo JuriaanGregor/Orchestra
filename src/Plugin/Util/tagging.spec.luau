@@ -28,12 +28,12 @@ describe("tagging", function()
 		expect(tagging.groupName("42", 2)).toBe("42")
 	end)
 
-	it("finds the copies that play a different sound from the rest", function()
+	it("finds the streams that play a different sound from the rest", function()
 		local mixed, odd = tagging.oddOnes({ "rbxassetid://1", "rbxassetid://1", "rbxassetid://2" })
 		expect(mixed).toBe(true)
 		expect(odd).toEqual({ false, false, true })
 
-		-- A tie: the first copy's sound counts as the source's
+		-- A tie: the first stream's sound counts as the source's
 		local _, tie = tagging.oddOnes({ "a", "b" })
 		expect(tie).toEqual({ false, true })
 

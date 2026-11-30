@@ -2,10 +2,10 @@
 --[[
 	Source IDs on the place's sounds, in edit mode (see docs/design/source-ids.md):
 
-	- list: every tagged sound in the place, grouped by source ID, with the copies that play a different sound from the
+	- list: every tagged sound in the place, grouped by source ID, with the streams that play a different sound from the
 	  rest marked (most likely a Studio Duplicate that kept the ID)
-	- tag: gives the selected sounds one source ID (a new one, or one already in the place): they become copies of one
-	  source, each with its own copy ID, kept in the place so it lasts through streaming and new sessions
+	- tag: gives the selected sounds one source ID (a new one, or one already in the place): they become streams of one
+	  source, each with its own stream ID, kept in the place so it lasts through streaming and new sessions
 	- untag: takes the source ID off
 	- inspect / apply: a source ID assigned on the desk in a playtest (a PendingTags entry), put on the same sound here
 
@@ -45,13 +45,13 @@ export type Inspection = {
 	CodeLine: string?,
 }
 
-export type Copy = {
+export type Stream = {
 	Instance: Instance,
-	CopyId: string?,
+	StreamId: string?,
 	ClassName: string,
 	-- What it plays: its asset (an emitter: the assets of the streams feeding it)
 	Sound: string,
-	-- It plays a different sound from most copies of its source
+	-- It plays a different sound from most streams of its source
 	Odd: boolean,
 }
 
@@ -59,8 +59,8 @@ export type Tagged = {
 	Id: string,
 	-- The ID's name part
 	Name: string,
-	Copies: { Copy },
-	-- Its copies don't all play the same sound
+	Streams: { Stream },
+	-- Its streams don't all play the same sound
 	Mixed: boolean,
 }
 
@@ -92,7 +92,7 @@ local function recorded(name: string, change: () -> ())
 	end
 end
 
--- What a tagged stream or emitter plays, to compare copies: an asset, a text to speech's text, or a mic
+-- What a tagged stream or emitter plays, to compare streams: an asset, a text to speech's text, or a mic
 local function soundOf(instance: Instance): string
 	local streams: { Instance } = if instance:IsA("AudioEmitter") then trace.rootsOf(instance) else { instance }
 	local parts = {}
@@ -109,7 +109,7 @@ local function soundOf(instance: Instance): string
 	return table.concat(parts, "+")
 end
 
--- Every tagged sound in the place, grouped by source ID, sorted by ID; copies in Explorer order
+-- Every tagged sound in the place, grouped by source ID, sorted by ID; streams in Explorer order
 function Tagging.list(): { Tagged }
 	local byId: { [string]: Tagged } = {}
 	local list: { Tagged } = {}
@@ -118,16 +118,16 @@ function Tagging.list(): { Tagged }
 		if not id then
 			continue
 		end
-		-- Named like the ID: its copies may be called Lantern1, Lantern2, ...
+		-- Named like the ID: its streams may be called Lantern1, Lantern2, ...
 		local group: Tagged = byId[id]
-			or { Id = id, Name = string.match(id, "^(.-)%-") or id, Copies = {}, Mixed = false }
+			or { Id = id, Name = string.match(id, "^(.-)%-") or id, Streams = {}, Mixed = false }
 		if not byId[id] then
 			byId[id] = group
 			table.insert(list, group)
 		end
-		table.insert(group.Copies, {
+		table.insert(group.Streams, {
 			Instance = instance,
-			CopyId = sources:GetCopyId(instance),
+			StreamId = sources:GetStreamId(instance),
 			ClassName = instance.ClassName,
 			Sound = soundOf(instance),
 			Odd = false,
@@ -137,30 +137,30 @@ function Tagging.list(): { Tagged }
 		return a.Id < b.Id
 	end)
 	for _, group in list do
-		table.sort(group.Copies, function(a, b)
+		table.sort(group.Streams, function(a, b)
 			return a.Instance:GetFullName() < b.Instance:GetFullName()
 		end)
 		local sounds = {}
-		for _, copy in group.Copies do
-			table.insert(sounds, copy.Sound)
+		for _, stream in group.Streams do
+			table.insert(sounds, stream.Sound)
 		end
 		local mixed, odd = tagging.oddOnes(sounds)
 		group.Mixed = mixed
-		for index, copy in group.Copies do
-			copy.Odd = odd[index]
+		for index, stream in group.Streams do
+			stream.Odd = odd[index]
 		end
 	end
 	return list
 end
 
--- The copy IDs already used by copies of `id` in the place
-local function copyIdsOf(id: string): { [string]: boolean }
+-- The stream IDs already used by streams of `id` in the place
+local function streamIdsOf(id: string): { [string]: boolean }
 	local taken = {}
 	for _, instance in CollectionService:GetTagged(Sources.TAG) do
 		if sources:GetId(instance) == id then
-			local copyId = sources:GetCopyId(instance)
-			if copyId then
-				taken[copyId] = true
+			local streamId = sources:GetStreamId(instance)
+			if streamId then
+				taken[streamId] = true
 			end
 		end
 	end
@@ -168,8 +168,8 @@ local function copyIdsOf(id: string): { [string]: boolean }
 end
 
 --[[
-	Gives `instances` the source ID `id`, or a new one named after the first sound. They become copies of one source,
-	each with a copy ID of its own. Ones that can't carry an ID are skipped. Returns the ID and how many were tagged.
+	Gives `instances` the source ID `id`, or a new one named after the first sound. They become streams of one source,
+	each with a stream ID of its own. Ones that can't carry an ID are skipped. Returns the ID and how many were tagged.
 ]]
 function Tagging.tag(instances: { Instance }, id: string?): (string, number)
 	local list = {}
@@ -187,17 +187,17 @@ function Tagging.tag(instances: { Instance }, id: string?): (string, number)
 
 	local sourceId = id or sources:NewId(tagging.groupName(Tagging.nameOf(list[1]), #list))
 	local _, code = ids.parse(sourceId)
-	local taken = copyIdsOf(sourceId)
+	local taken = streamIdsOf(sourceId)
 	local count = 0
 
 	recorded("Orchestra: tag " .. sourceId, function()
 		for _, instance in list do
-			if sources:GetId(instance) == sourceId and sources:GetCopyId(instance) then
+			if sources:GetId(instance) == sourceId and sources:GetStreamId(instance) then
 				continue
 			end
-			local copyId = ids.newCopyId(code :: string, nil, taken)
-			taken[copyId] = true
-			sources:Tag(instance, sourceId, copyId)
+			local streamId = ids.newStreamId(code :: string, nil, taken)
+			taken[streamId] = true
+			sources:Tag(instance, sourceId, streamId)
 			count += 1
 		end
 	end)

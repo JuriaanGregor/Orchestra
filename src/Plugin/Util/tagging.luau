@@ -45,9 +45,9 @@ function tagging.groupName(name: string, count: number): string
 end
 
 --[[
-	Which copies of one source play a different sound from the rest, most likely a Studio Duplicate that kept the ID.
-	`assets` is each copy's sound (its asset, or several joined), in order. The most common one is taken as the
-	source's; the others are odd. Returns whether the copies differ at all, and per copy whether it's odd.
+	Which streams of one source play a different sound from the rest, most likely a Studio Duplicate that kept the ID.
+	`assets` is each stream's sound (its asset, or several joined), in order. The most common one is taken as the
+	source's; the others are odd. Returns whether the streams differ at all, and per stream whether it's odd.
 ]]
 function tagging.oddOnes(assets: { string }): (boolean, { boolean })
 	local counts: { [string]: number } = {}
@@ -68,7 +68,7 @@ function tagging.oddOnes(assets: { string }): (boolean, { boolean })
 		return false, odd
 	end
 
-	-- The most common sound; on a tie, the one the first copy plays
+	-- The most common sound; on a tie, the one the first stream plays
 	local main = order[1]
 	for _, asset in order do
 		if counts[asset] > counts[main] then

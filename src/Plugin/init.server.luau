@@ -349,11 +349,14 @@ local function startEdit()
 		Sources = function()
 			local list = {}
 			for _, group in Tagging.list() do
-				local copies = {}
-				for _, copy in group.Copies do
-					table.insert(copies, { CopyId = copy.CopyId, Path = copy.Instance:GetFullName(), Odd = copy.Odd })
+				local streams = {}
+				for _, stream in group.Streams do
+					table.insert(
+						streams,
+						{ StreamId = stream.StreamId, Path = stream.Instance:GetFullName(), Odd = stream.Odd }
+					)
 				end
-				table.insert(list, { Id = group.Id, Name = group.Name, Copies = copies, Mixed = group.Mixed })
+				table.insert(list, { Id = group.Id, Name = group.Name, Streams = streams, Mixed = group.Mixed })
 			end
 			return list
 		end,

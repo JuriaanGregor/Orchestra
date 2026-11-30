@@ -568,7 +568,7 @@ local function ReviewView(scope: Scope, props: Props)
 							LayoutOrder = 1,
 						}),
 						Label(innerScope, theme, {
-							Text = "Presets set a mix for these, but nothing in the place is tagged with them and they had no copy in the last playtest. If the game doesn't tag them in code where it didn't run, take them out of those presets: the mix does nothing for them.",
+							Text = "Presets set a mix for these, but nothing in the place is tagged with them and they had no stream in the last playtest. If the game doesn't tag them in code where it didn't run, take them out of those presets: the mix does nothing for them.",
 							Color = theme.Color(Color.SubText),
 							Size = theme.TextSize.Small,
 							LayoutOrder = 2,

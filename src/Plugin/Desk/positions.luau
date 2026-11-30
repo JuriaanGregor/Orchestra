@@ -1,6 +1,6 @@
 --!strict
 --[[
-	Where an emitter or a listener is in the world, for Locate and the Copies list.
+	Where an emitter or a listener is in the world, for Locate and the Streams list.
 
 	GetWorldCFrame needs a capability plugins don't have, so this follows the same rule the instance does: with
 	PositionType Parent it's where its parent is, with Instance it's where its PositionInstance is. An Attachment is at
