@@ -15,9 +15,11 @@
 
 	Commands:
 	- GetState()
-	- GetSources(bus): the streams feeding a bus, see Orchestra:GetSources, each with its source ID and copy if tagged
-	- GetCopies(id): the live copies of a source, with their emitters, channels and the listener that hears them
-	- GetSourceIds(): the source IDs that have live copies
+	- GetSources(bus): the streams feeding a bus, see Orchestra:GetSources, each with its source ID and stream if tagged
+	- GetStreams(id): the live streams of a source, with their emitters, channels and the listener that hears them
+	- GetSourceIds(): the source IDs that have live streams
+	- SetPlaylist(player, assets, mode?), ClearPlaylist(player), NextAsset(player): an AudioPlayer's playlist, see
+	  Orchestra.Playlists; live only
 	- GetDesk(): mute, solo and silence per bus and channel, and every channel's fader and output
 	- Adopt(root, bus, name?), SetChannelVolume(root, bus, name, volume): a source's stream is adopted as a channel on
 	  its first use
@@ -309,11 +311,11 @@ function Bridge:_GetSources(bus: any)
 
 		-- Its source ID: the stream's own, or else an emitter's it reaches
 		local ids = self._engine.Sources
-		local copy: Instance? = if ids:GetId(root) then root else nil
-		if not copy then
+		local tagged: Instance? = if ids:GetId(root) then root else nil
+		if not tagged then
 			for _, emitter in source.Emitters do
 				if ids:GetId(emitter) then
-					copy = emitter
+					tagged = emitter
 					break
 				end
 			end
@@ -321,10 +323,10 @@ function Bridge:_GetSources(bus: any)
 
 		table.insert(sources, {
 			Root = root,
-			SourceId = copy and ids:GetId(copy),
-			CopyId = copy and ids:GetCopyId(copy),
+			SourceId = tagged and ids:GetId(tagged),
+			StreamId = tagged and ids:GetStreamId(tagged),
 			-- The tagged instance: the stream, or its emitter
-			Copy = copy,
+			Tagged = tagged,
 			Name = source.Name,
 			Kind = source.Kind,
 			Space = source.Space,
@@ -341,21 +343,40 @@ function Bridge:_GetSources(bus: any)
 	return sources
 end
 
--- The live copies of source `id`, for the desk's Copies list. Instances pass as references: the plugin reads their
+-- The live streams of source `id`, for the desk's Streams list. Instances pass as references: the plugin reads their
 -- positions and audibility itself
+local function audioPlayer(player: any): AudioPlayer
+	if typeof(player) ~= "Instance" or not player:IsA("AudioPlayer") then
+		error("Expected an AudioPlayer", 0)
+	end
+	return player
+end
+
+function Bridge:_SetPlaylist(player: any, assets: any, mode: any)
+	self._engine.Playlists:Set(audioPlayer(player), assets, mode)
+end
+
+function Bridge:_ClearPlaylist(player: any)
+	self._engine.Playlists:Clear(audioPlayer(player))
+end
+
+function Bridge:_NextAsset(player: any)
+	self._engine.Playlists:Next(audioPlayer(player))
+end
+
 function Bridge:_GetSourceIds()
 	return self._engine.Sources:GetIds()
 end
 
-function Bridge:_GetCopies(id: any)
+function Bridge:_GetStreams(id: any)
 	local engine = self._engine
-	local copies = {}
+	local streams = {}
 	for _, instance in engine.Sources:GetInstances(id) do
 		local emitters = if instance:IsA("AudioEmitter") then { instance } else trace.emittersOf(instance)
 
 		local outs = {}
 		local bus: string? = nil
-		for _, channel in engine.Channels._copyChannels[instance] or {} do
+		for _, channel in engine.Channels._streamChannels[instance] or {} do
 			table.insert(outs, channel.Out)
 			bus = bus or channel.Bus
 		end
@@ -364,9 +385,9 @@ function Bridge:_GetCopies(id: any)
 		end
 		local listener = bus and engine._listeners[bus]
 
-		table.insert(copies, {
+		table.insert(streams, {
 			Instance = instance,
-			CopyId = engine.Sources:GetCopyId(instance),
+			StreamId = engine.Sources:GetStreamId(instance),
 			Space = if #emitters > 0 then "3D" else "2D",
 			Emitters = emitters,
 			-- Where its channels' signal leaves, for metering; empty until it's a channel
@@ -375,7 +396,7 @@ function Bridge:_GetCopies(id: any)
 			Listener = listener and listener.Instance,
 		})
 	end
-	return copies
+	return streams
 end
 
 -- A source's channel, adopting the source on its first use: a fader move, a mute or solo, or an insert

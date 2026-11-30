@@ -26,6 +26,7 @@ local discover = require("@self/Channels/discover")
 
 -- Import > Sources
 local Sources = require("@self/Sources")
+local Playlists = require("@self/Playlists")
 
 -- Reserved: the Main layer's InsertChain is named `Inserts:Main`
 local MAIN_NAME = "Main"
@@ -193,7 +194,15 @@ end
 	@readonly
 
 	Source IDs on the game's sounds, so the mix finds them again after streaming, respawns and new sessions, and the
-	live copies that carry them, see [Sources].
+	live streams that carry them, see [Sources].
+]=]
+
+--[=[
+	@prop Playlists Playlists
+	@within Orchestra
+	@readonly
+
+	Playlists on AudioPlayers: several assets for one sound, for variance, see [Playlists].
 ]=]
 
 --[=[
@@ -311,8 +320,10 @@ function Orchestra.new()
 	-- Presets can be registered before Start; Start applies them
 	engine.Presets = Presets.new(engine)
 	engine.Channels = Channels.new(engine)
-	-- Tagging and making IDs work anywhere, before Start; Start begins watching the copies
+	-- Tagging and making IDs work anywhere, before Start; Start begins watching the streams
 	engine.Sources = Sources.new()
+	-- Shared with the AudioPlayer component's SetContent
+	engine.Playlists = Playlists.shared
 
 	return engine
 end
@@ -418,14 +429,15 @@ function Orchestra:Start(options: StartOptions?)
 		self:AddListener(bus)
 	end
 
-	-- Copies of the sources the mix sets are adopted as they appear
+	-- Streams of the sources the mix sets are adopted as they appear
 	self.Channels:_watchSources()
 
 	-- Pick the platform and apply its preset, without tweening
 	self.Presets:_start(options and options.Platform, options and options.Presets, options and options.Transition)
 
-	-- Follow the tagged sounds and their copies
+	-- Follow the tagged sounds and their streams, and move playlists on as their players end
 	self.Sources:Watch()
+	self.Playlists:Watch()
 
 	-- In Studio, the Orchestra plugin reaches the live mix through the bridge
 	if RunService:IsStudio() then

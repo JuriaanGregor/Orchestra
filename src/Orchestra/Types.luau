@@ -114,8 +114,14 @@ export type AUPlayback = Node<AudioPlayer> & {
 	Looped: RBXScriptSignal,
 	-- Returns the TimeLength of the loaded asset
 	Play: (self: any) -> number,
+	Start: (self: any) -> number,
 	Pause: (self: any) -> (),
 	Stop: (self: any) -> (),
+	SetContent: (self: any, content: string | number | { string | number }, mode: string?) -> (),
+	GetContent: (self: any) -> { Assets: { string }, Mode: string?, Current: string },
+	SetLooping: (self: any, looping: boolean) -> (),
+	SetLoopRegion: (self: any, from: number, to: number) -> (),
+	ClearLoopRegion: (self: any) -> (),
 }
 
 export type AUInput = Node<AudioDeviceInput> & {

@@ -18,7 +18,7 @@ local MUTE_TIME = 0.03
 
 local MAIN = "Main"
 
--- How often, and how far apart, a copy whose bus can't be found yet is tried again: the game may wire it a moment
+-- How often, and how far apart, a stream whose bus can't be found yet is tried again: the game may wire it a moment
 -- after it appears
 local RETRIES = 30
 local RETRY_INTERVAL = 0.1
@@ -26,7 +26,7 @@ local RETRY_INTERVAL = 0.1
 -- Each source channel's key for the chain state Presets keeps
 local nextKey = 0
 
--- A bus name, "Main", a source ID (every copy of that source), or a channel's stream
+-- A bus name, "Main", a source ID (every stream of that source), or a channel's root
 export type Target = string | Instance
 
 --[=[
@@ -45,16 +45,17 @@ export type Target = string | Instance
 	  other sources are adopted first, so they have a mute stage.
 	- Several solos add up. Mute and solo-mute are kept apart, so clearing a solo brings back exactly what was muted.
 
-	A target is a bus name, `"Main"`, a source ID (every copy of that source, now and later), or a channel's stream
-	(its `Root`). Muting or soloing a source ID adopts its copies, and copies that appear later follow it.
+	A target is a bus name, `"Main"`, a source ID (every stream of that source, now and later), or a channel's root
+	(its `Root`). Muting or soloing a source ID adopts its streams, and streams that appear later follow it.
 
 	**Source channels.** A tagged sound (see [Sources]) whose source ID the mix sets is adopted by itself when it
-	appears, and its channel plays that source's mix, see [Presets]. A tagged stream is adopted as itself; a tagged
-	emitter as each stream feeding it that has no source ID of its own. Its bus is found by following its wires, so a
-	copy the game wires a moment later is picked up then. When the copy goes, its channel goes; if the source leaves
-	the mix, its channels go back to how the game made them.
+	appears, and its channel plays that source's mix, see [Presets]. Every tagged instance is one of the source's
+	**streams**: a tagged player (AudioPlayer, mic, TTS) is adopted as itself, a tagged emitter as each player feeding
+	it that has no source ID of its own. Its bus is found by following its wires, so a stream the game wires a moment
+	later is picked up then. When the stream goes, its channel goes; if the source leaves the mix, its channels go back
+	to how the game made them.
 
-	A channel's stream leaving the game removes the channel, source or not.
+	A channel's root leaving the game removes the channel, source or not.
 ]=]
 
 --[=[
@@ -78,9 +79,9 @@ function Channels.new(engine: any)
 	self._soloed = {} :: { [Target]: boolean }
 	-- Per channel stream, what removes the channel when the stream leaves the game
 	self._rootConnections = {} :: { [Instance]: RBXScriptConnection }
-	-- The channels made for each copy of a source (a tagged emitter can have several streams)
-	self._copyChannels = {} :: { [Instance]: { any } }
-	-- Copies waiting for their bus to be found
+	-- The channels made for each stream of a source (a tagged emitter can stand for several players)
+	self._streamChannels = {} :: { [Instance]: { any } }
+	-- Streams waiting for their bus to be found
 	self._pending = {} :: { [Instance]: boolean }
 
 	local changed = self._trove:Add(Instance.new("BindableEvent"))
@@ -259,7 +260,7 @@ function Channels:_busHasSoloedChannel(bus: string): boolean
 	return false
 end
 
--- The channels of every copy of source `id`
+-- The channels of every stream of source `id`
 function Channels:_channelsOf(id: string): { any }
 	local list = {}
 	for _, channel in self._order do
@@ -379,9 +380,9 @@ function Channels:GetState()
 			Fader = channel.Fader.Instance,
 			Out = channel.Out,
 			Inserts = inserts,
-			-- A source channel's source ID and copy ID; nil for a channel the desk adopted by hand
+			-- A source channel's source ID and stream ID; nil for a channel the desk adopted by hand
 			SourceId = channel.SourceId,
-			CopyId = channel.CopyId,
+			StreamId = channel.StreamId,
 			Muted = self:IsMuted(root),
 			Soloed = self:IsSoloed(root),
 			Silent = self:IsSilent(root),
@@ -434,8 +435,8 @@ function Channels:_remove(root: Instance)
 		connection:Disconnect()
 		self._rootConnections[root] = nil
 	end
-	if channel.CopyInstance then
-		local list = self._copyChannels[channel.CopyInstance]
+	if channel.StreamInstance then
+		local list = self._streamChannels[channel.StreamInstance]
 		local at = list and table.find(list, channel)
 		if at then
 			table.remove(list :: { any }, at)
@@ -458,14 +459,14 @@ function Channels:_sourceMix(id: string): any
 	return resolved and resolved.Sources[id]
 end
 
--- Whether copies of `id` should be channels: the mix sets it, it's muted or soloed, or a solo is on (a copy that
+-- Whether streams of `id` should be channels: the mix sets it, it's muted or soloed, or a solo is on (a stream that
 -- appears may need to go quiet)
 function Channels:_wantsSource(id: string): boolean
 	return self:_sourceMix(id) ~= nil or self._muted[id] ~= nil or next(self._soloed) ~= nil
 end
 
--- The streams a copy stands for, and the bus they play through; no bus when it can't be found (yet)
-function Channels:_copyRoots(instance: Instance): ({ Instance }, string?)
+-- The players (AudioPlayer, mic, TTS) a tagged stream stands for, and the bus they play through; no bus when it can't be found (yet)
+function Channels:_streamRoots(instance: Instance): ({ Instance }, string?)
 	local engine = self._engine
 	local inputs: { [string]: Instance } = {}
 	for bus, chain in engine.Inserts do
@@ -488,17 +489,17 @@ function Channels:_copyRoots(instance: Instance): ({ Instance }, string?)
 	return roots, if engine.Inserts[group] then group else nil
 end
 
--- Adopts the streams of one copy of source `id`. Returns its channels; none yet when its bus can't be found, in
+-- Adopts the players of one stream of source `id`. Returns its channels; none yet when its bus can't be found, in
 -- which case it's tried again shortly
-function Channels:_adoptCopy(id: string, instance: Instance, copyId: string?): { any }
-	local existing = self._copyChannels[instance]
+function Channels:_adoptStream(id: string, instance: Instance, streamId: string?): { any }
+	local existing = self._streamChannels[instance]
 	if existing and #existing > 0 then
 		return existing
 	end
 
-	local roots, bus = self:_copyRoots(instance)
+	local roots, bus = self:_streamRoots(instance)
 	if not bus or #roots == 0 then
-		self:_retryCopy(id, instance)
+		self:_retryStream(id, instance)
 		return {}
 	end
 
@@ -509,21 +510,21 @@ function Channels:_adoptCopy(id: string, instance: Instance, copyId: string?): {
 	for _, root in roots do
 		local channel = self:Adopt(root, { Bus = bus, Name = name })
 		channel.SourceId = id
-		channel.CopyId = copyId
-		channel.CopyInstance = instance
+		channel.StreamId = streamId
+		channel.StreamInstance = instance
 		if not channel.PresetKey then
 			nextKey += 1
 			channel.PresetKey = "Source:" .. nextKey
 		end
 		table.insert(list, channel)
 	end
-	self._copyChannels[instance] = list
+	self._streamChannels[instance] = list
 	self._changedEvent:Fire()
 	return list
 end
 
--- Tries a copy again a few times, while it's still a live copy of `id` and the mix still sets `id`
-function Channels:_retryCopy(id: string, instance: Instance)
+-- Tries a stream again a few times, while it's still a live stream of `id` and the mix still sets `id`
+function Channels:_retryStream(id: string, instance: Instance)
 	if self._pending[instance] then
 		return
 	end
@@ -535,10 +536,10 @@ function Channels:_retryCopy(id: string, instance: Instance)
 			if self._destroyed or not self:_wantsSource(id) or self._engine.Sources:GetId(instance) ~= id then
 				break
 			end
-			local roots, bus = self:_copyRoots(instance)
+			local roots, bus = self:_streamRoots(instance)
 			if bus and #roots > 0 then
 				self._pending[instance] = nil
-				for _, channel in self:_adoptCopy(id, instance, self._engine.Sources:GetCopyId(instance)) do
+				for _, channel in self:_adoptStream(id, instance, self._engine.Sources:GetStreamId(instance)) do
 					self._engine.Presets:_applySourceChannel(channel)
 				end
 				return
@@ -557,13 +558,13 @@ function Channels:_retryCopy(id: string, instance: Instance)
 	end)
 end
 
--- Adopts every live copy of source `id` that isn't a channel yet, and returns all its channels. Presets calls this
+-- Adopts every live stream of source `id` that isn't a channel yet, and returns all its channels. Presets calls this
 -- for each source the mix sets
 function Channels:_adoptSource(id: string): { any }
 	local sources = self._engine.Sources
 	local list = {}
 	for _, instance in sources:GetInstances(id) do
-		for _, channel in self:_adoptCopy(id, instance, sources:GetCopyId(instance)) do
+		for _, channel in self:_adoptStream(id, instance, sources:GetStreamId(instance)) do
 			table.insert(list, channel)
 		end
 	end
@@ -581,27 +582,27 @@ function Channels:_sourceChannels(): { any }
 	return list
 end
 
-function Channels:_onCopyAdded(id: string, instance: Instance)
+function Channels:_onStreamAdded(id: string, instance: Instance)
 	if not self:_wantsSource(id) then
 		return
 	end
-	for _, channel in self:_adoptCopy(id, instance, self._engine.Sources:GetCopyId(instance)) do
+	for _, channel in self:_adoptStream(id, instance, self._engine.Sources:GetStreamId(instance)) do
 		self._engine.Presets:_applySourceChannel(channel)
 	end
 end
 
-function Channels:_onCopyRemoved(instance: Instance)
-	local list = self._copyChannels[instance]
-	self._copyChannels[instance] = nil
+function Channels:_onStreamRemoved(instance: Instance)
+	local list = self._streamChannels[instance]
+	self._streamChannels[instance] = nil
 	if not list then
 		return
 	end
 	for _, channel in list do
 		if channel.Root:IsDescendantOf(game) then
-			-- Still there, just no longer a copy (untagged, or moved out of the world): back to how the game made it
+			-- Still there, just no longer a stream of the source (untagged, or moved out of the world): back to how the game made it
 			channel.SourceId = nil
-			channel.CopyId = nil
-			channel.CopyInstance = nil
+			channel.StreamId = nil
+			channel.StreamInstance = nil
 			self._engine.Presets:_resetSourceChannel(channel)
 		else
 			self:_remove(channel.Root)
@@ -610,14 +611,14 @@ function Channels:_onCopyRemoved(instance: Instance)
 	self._changedEvent:Fire()
 end
 
--- Starts adopting copies of the sources the mix sets as they appear. Orchestra:Start calls it
+-- Starts adopting streams of the sources the mix sets as they appear. Orchestra:Start calls it
 function Channels:_watchSources()
 	local sources = self._engine.Sources
-	self._trove:Connect(sources.CopyAdded, function(id: string, instance: Instance)
-		self:_onCopyAdded(id, instance)
+	self._trove:Connect(sources.StreamAdded, function(id: string, instance: Instance)
+		self:_onStreamAdded(id, instance)
 	end)
-	self._trove:Connect(sources.CopyRemoved, function(_id: string, instance: Instance)
-		self:_onCopyRemoved(instance)
+	self._trove:Connect(sources.StreamRemoved, function(_id: string, instance: Instance)
+		self:_onStreamRemoved(instance)
 	end)
 end
 

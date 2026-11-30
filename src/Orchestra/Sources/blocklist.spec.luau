@@ -25,14 +25,14 @@ describe("blocklist", function()
 		end
 	end)
 
-	it("never turns up in new codes, nor in a code followed by its copy ID", function()
+	it("never turns up in new codes, nor in a code followed by its stream ID", function()
 		local random = Random.new(1234)
 		for _ = 1, 5000 do
 			local id = ids.newId("Spec", random)
 			local _, code = ids.parse(id)
-			local copyId = ids.newCopyId(code :: string, random)
+			local streamId = ids.newStreamId(code :: string, random)
 			expect(ids.isClean(code :: string)).toBe(true)
-			expect(ids.isClean((code :: string) .. copyId)).toBe(true)
+			expect(ids.isClean((code :: string) .. streamId)).toBe(true)
 		end
 	end)
 end)

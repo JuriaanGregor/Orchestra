@@ -16,6 +16,10 @@ mic tonight.
 
 Out of scope for now: Team Test, and tagging sounds that only exist on another player's client.
 
+**Terms.** Orchestra has mixes (the buses and Main), and layers inside them; a layer plays an audio stream. So every
+instance that carries a source ID is called a **stream** of that source, and its own 3-letter ID is its **stream ID**.
+(Earlier drafts called them copies.)
+
 ## Why the ID is written when the sound is authored
 
 A random ID made at runtime is useless here: every session would make a new one and the mix would never find it
@@ -100,59 +104,59 @@ resolved mix has settings for its ID, Orchestra:
 - applies that ID's volume and inserts
 
 When the instance goes (streamed out, destroyed), its channel goes with it. The settings stay in the preset, waiting
-for the next copy. A tagged sound with no settings is left alone and costs nothing.
+for the next stream. A tagged sound with no settings is left alone and costs nothing.
 
-## Many copies, one mix
+## Many streams, one mix
 
 Every instance with the same ID gets the same processing: one fader, one set of inserts, one mute and solo. On the
-desk that's **one strip per ID**, with a count of the live copies ("×12"). Moving its fader moves every copy;
-adding an insert adds it to every copy, including copies that appear later.
+desk that's **one strip per ID**, with a count of the live streams ("×12"). Moving its fader moves every stream;
+adding an insert adds it to every stream, including streams that appear later.
 
-Copies differ in exactly two things, and nothing else:
+Streams differ in exactly two things, and nothing else:
 
-1. **Where they are.** A 3D copy has a place in the world, and with spatial sound that changes what you hear:
-   distance and direction set each copy's level at the listener. A 2D copy has no place and is heard as it is.
-2. **Their own copy ID**, to tell them apart (see below).
+1. **Where they are.** A 3D stream has a place in the world, and with spatial sound that changes what you hear:
+   distance and direction set each stream's level at the listener. A 2D stream has no place and is heard as it is.
+2. **Their own stream ID**, to tell them apart (see below).
 
 The mix doesn't touch either. Distance attenuation stays the emitter's job; the source's processing, its bus and Main
-are applied globally on top, the same for every copy. There is no per-copy fader or trim. But you need to see where
-copies are to mix by ear, so the desk shows it.
+are applied globally on top, the same for every stream. There is no per-stream fader or trim. But you need to see where
+streams are to mix by ear, so the desk shows it.
 
-### Copy IDs
+### Stream IDs
 
-Each copy also gets a **copy ID** of its own: 3 letters from the same alphabet, with the same blocklist, unique among
-the copies of one source. The desk shows it after the source ID, as in `Footsteps-KAFMR · TKM`. It lives in a second
-attribute, `OrchestraCopyId`, and it's only for telling copies apart: in the Copies list, for Locate, and when you
-talk about "the zombie by the gate". Presets never use it, since copies never mix differently.
+Each stream also gets a **stream ID** of its own: 3 letters from the same alphabet, with the same blocklist, unique among
+the streams of one source. The desk shows it after the source ID, as in `Footsteps-KAFMR · TKM`. It lives in a second
+attribute, `OrchestraStreamId`, and it's only for telling streams apart: in the Streams list, for Locate, and when you
+talk about "the zombie by the gate". Presets never use it, since streams never mix differently.
 
-- **Copies saved in the place** get their copy ID when they're tagged in edit mode, so a placed copy keeps the same
+- **Streams saved in the place** get their stream ID when they're tagged in edit mode, so a placed stream keeps the same
   one through streaming and across sessions.
-- **Copies made at runtime** (clones, spawns) get one from Orchestra when they appear. It lasts as long as that
+- **Streams made at runtime** (clones, spawns) get one from Orchestra when they appear. It lasts as long as that
   instance.
-- **A clone carries its template's copy ID**, because cloning copies attributes. When two live copies of a source
-  have the same copy ID, the one seen first keeps it and the other gets a fresh one.
+- **A clone carries its template's stream ID**, because cloning copies attributes. When two live streams of a source
+  have the same stream ID, the one seen first keeps it and the other gets a fresh one.
 
-### Seeing the copies around you
+### Seeing the streams around you
 
-The Inside view of a source gets a **Copies** list:
+The Inside view of a source gets a **Streams** list:
 
-- every live copy, by its copy ID: 3D copies nearest first, then 2D copies
-- per 3D copy: its distance to the listener, and its emitter
+- every live stream, by its stream ID: 3D streams nearest first, then 2D streams
+- per 3D stream: its distance to the listener, and its emitter
 - a level **as heard**: the channel's measured output times the emitter's audibility at the listener
   (`AudioEmitter:GetAudibilityFor`, which covers distance and angle, the default curve included). This is computed,
-  not measured: the listener sums every copy, so one copy can't be measured on its own after distance. The desk says
-  so. A 2D copy's level as heard is its channel's output.
-- 3D copies too far away to be heard are greyed
+  not measured: the listener sums every stream, so one stream can't be measured on its own after distance. The desk says
+  so. A 2D stream's level as heard is its channel's output.
+- 3D streams too far away to be heard are greyed
 
-**Locate** (a key on the strip and in the Copies list) highlights the copies in the 3D view of the playtest:
-- a `Highlight` on each copy's part, in the strip's colour, plus a small label with the scribble name and the distance
+**Locate** (a key on the strip and in the Streams list) highlights the streams in the 3D view of the playtest:
+- a `Highlight` on each stream's part, in the strip's colour, plus a small label with the scribble name and the distance
 - these are made by the plugin, only on the playtest client, in a folder it owns, and removed when Locate is turned
   off
-- picking a copy in the list highlights only that one and can move the camera to it
-- 2D copies have no place to highlight; Locate skips them, and the list marks them as 2D
+- picking a stream in the list highlights only that one and can move the camera to it
+- 2D streams have no place to highlight; Locate skips them, and the list marks them as 2D
 
-The strip meter keeps measuring what the channels send, the sum of every copy before distance, because that's what
-the inserts and the fader work on. The Copies list is where you read what reaches the listener.
+The strip meter keeps measuring what the channels send, the sum of every stream before distance, because that's what
+the inserts and the fader work on. The Streams list is where you read what reaches the listener.
 
 ## Getting IDs onto sounds
 
@@ -167,15 +171,15 @@ the inserts and the fader work on. The Copies list is where you read what reache
   same instance in edit mode by its path and tags it there. If there's no such instance because code creates the
   sound, the desk shows the `Tag` line to add instead.
 
-Lookups: `Orchestra.Sources:GetId(instance)`, `Orchestra.Sources:GetInstances(id)`, and a signal when copies come and
-go, which the desk's count and Copies list use.
+Lookups: `Orchestra.Sources:GetId(instance)`, `Orchestra.Sources:GetInstances(id)`, and a signal when streams come and
+go, which the desk's count and Streams list use.
 
 ### How it's built (step 5)
 
 - **The Sources panel** (edit mode, toolbar button "Sources") lists every source ID in the place with the sounds that
   carry it. *Tag selection with a new ID* tags the selected streams and emitters together: one ID for all of them,
-  named after the first without its number (Lantern1, Lantern2 → `Lantern-…`), each with its own copy ID. *Add
-  selection* on an ID joins the selection to it as more copies. *Select* and *Untag* per copy, or for the whole ID.
+  named after the first without its number (Lantern1, Lantern2 → `Lantern-…`), each with its own stream ID. *Add
+  selection* on an ID joins the selection to it as more streams. *Select* and *Untag* per stream, or for the whole ID.
   Every change is one step in Studio's undo history.
 - **Assign ID** on the desk (inside an untagged source) gives it a new ID, or *Join* one of the IDs on its bus. It's
   tagged live straight away, and kept in a plugin setting for edit mode.
@@ -204,12 +208,12 @@ untagged sources stay live only, as they are today.
 ## Pitfalls
 
 - **Duplicate in Studio copies the ID.** A copied sound meant to be different still mixes with the original. The
-  Sources panel flags an ID whose copies play different sounds (the most common one counts as the source's), and the
-  odd copies get a New ID key.
+  Sources panel flags an ID whose streams play different sounds (the most common one counts as the source's), and the
+  odd streams get a New ID key.
 - **IDs in presets that nothing carries any more** (the sound was deleted) stay harmless, and Review lists them so
   they can be taken out. From edit mode alone that can't be told apart from an ID the game tags in code, so an ID is
-  listed only when a preset sets it, it isn't tagged in the place, and it had no copy during the last playtest: the
-  desk records which IDs had copies, and where each preset's module is.
+  listed only when a preset sets it, it isn't tagged in the place, and it had no stream during the last playtest: the
+  desk records which IDs had streams, and where each preset's module is.
 - **Several streams under one emitter with the emitter's ID** all get that one mix. Tag the streams if they need their
   own.
 
@@ -218,17 +222,17 @@ untagged sources stay live only, as they are today.
 | Desk | Orchestra |
 |---|---|
 | Input patch label | source ID |
-| Channel strip | one strip per ID, controlling every copy |
-| Radio mics on several actors in one role | many copies with one ID |
-| Seeing where an actor is on stage | the Copies list and Locate |
+| Channel strip | one strip per ID, controlling every stream |
+| Radio mics on several actors in one role | many streams with one ID |
+| Seeing where an actor is on stage | the Streams list and Locate |
 
 ## Build order
 
-1. `Orchestra.Sources`: the ID format and blocklist, `NewId`, `Tag`, `GetId`, `GetInstances`, copy IDs and their
+1. `Orchestra.Sources`: the ID format and blocklist, `NewId`, `Tag`, `GetId`, `GetInstances`, stream IDs and their
    duplicate check, the tag watcher, with specs.
 2. `Sources` in presets: schema, resolve, edit sessions, the serializer.
 3. Runtime: tagged streams become channels automatically and take their ID's mix; channels group by ID.
-4. Desk: one strip per ID with the copy count, the Copies list with distance and level as heard, Locate.
+4. Desk: one strip per ID with the stream count, the Streams list with distance and level as heard, Locate.
 5. Tagging in the plugin: in edit mode, and Assign ID from the playtest carried back to edit mode.
 6. Store and Review for `Sources`, and the duplicate and orphaned ID warnings.
 
@@ -238,17 +242,17 @@ untagged sources stay live only, as they are today.
 - Codes use 19 letters: no `I`, `J`, `L`, `O`, `Q`, `U` or `V`. Codes may spell words, but never offensive ones: a
   blocklist is checked when a code is made or typed in. (2026-11-29)
 - The ID lives on the stream, and an emitter's ID applies to the streams reaching it that have none. (2026-11-29)
-- Edit mode tags through a Sources panel; sounds tagged together share one ID as copies. A playtest's Assign ID
+- Edit mode tags through a Sources panel; sounds tagged together share one ID as streams. A playtest's Assign ID
   reaches edit mode through Review or automatically, as the user chooses on the panel. (2026-11-29)
-- All copies with one ID share one mix. Copies differ only in where they are (3D or 2D) and in their own copy ID.
-  Processing, buses and Main stay global; the desk shows where copies are and highlights them. (2026-11-29)
+- All streams with one ID share one mix. Streams differ only in where they are (3D or 2D) and in their own stream ID.
+  Processing, buses and Main stay global; the desk shows where streams are and highlights them. (2026-11-29)
 - The blocklist is our own: a small list kept in the SDK (`Sources/blocklist.luau`), so it works offline and in edit
   mode, where Roblox's text filtering isn't available. (2026-11-29)
 
 ### The blocklist
 
 - It lists offensive words and fragments, in upper case, and a code is refused when any entry appears anywhere in it.
-  Copy IDs are checked the same way, and so is the code next to its copy ID, so `Footsteps-KAFMR · TKM` can't spell
+  Stream IDs are checked the same way, and so is the code next to its stream ID, so `Footsteps-KAFMR · TKM` can't spell
   anything across the join either.
 - Only words that can be written with the 19 code letters can ever turn up, so only those go on the list. A spec
   checks that every entry is spellable (an entry that can't be is dead weight) and that `NewId` never returns a code

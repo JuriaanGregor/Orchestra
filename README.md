@@ -124,7 +124,7 @@ print(Orchestra.Sources:NewId("Footsteps")) -- Footsteps-KAFMR, say: paste it in
 Orchestra.Sources:Tag(footstepsPlayer, "Footsteps-KAFMR")
 ```
 
-Every instance with the same ID is a copy of one source, such as every zombie cloned from a template, and all copies share one mix. Set that mix in a preset, by ID:
+Every instance with the same ID is a stream of one source, such as every zombie cloned from a template, and all streams share one mix. Set that mix in a preset, by ID:
 
 ```lua
 Sources = {
@@ -132,7 +132,24 @@ Sources = {
 },
 ```
 
-Each copy that appears gets it straight away, and copies that stream back in or respawn get it again. `Orchestra.Sources:GetInstances(id)` lists the live copies. Codes leave out letters that are easy to mix up (`I J L O Q U V`) and never spell anything offensive. See [docs/design/source-ids.md](docs/design/source-ids.md).
+Each stream that appears gets it straight away, and streams that stream back in or respawn get it again. `Orchestra.Sources:GetInstances(id)` lists the live streams. Codes leave out letters that are easy to mix up (`I J L O Q U V`) and never spell anything offensive. See [docs/design/source-ids.md](docs/design/source-ids.md).
+
+### Playlists and transport
+
+For variance, give an AudioPlayer several assets: each play picks the next one, the playlist's own way (`Random` never plays the same asset twice in a row, `Shuffle` plays each once per round, `Sequential` goes in order). It moves on when the player ends; a looping player loops the asset it has.
+
+```lua
+local footsteps = Orchestra.Stream.new(Enums.Stream.Player, character, { Name = "Footsteps" })
+footsteps:SetContent({ 1234, 5678, 9012 }, "Random")
+
+footsteps:Start() -- from the start
+footsteps:Pause() -- keeps the position; Play() carries on
+footsteps:Stop() -- rewinds, and the playlist moves on
+footsteps:SetLooping(true)
+footsteps:SetLoopRegion(1.5, 4) -- seconds
+```
+
+`Orchestra.Playlists:Set(player, assets, mode)` does the same for an AudioPlayer the game made itself. On the Orchestra Desk, a source's **Player** view shows all of this live, with the asset's waveform and loop handles.
 
 Upgrading from 0.0.2? See [CHANGELOG.md](CHANGELOG.md) for the breaking changes.
 

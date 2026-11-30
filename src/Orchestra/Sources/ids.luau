@@ -1,13 +1,13 @@
 --!strict
 --[[
-	Source IDs and copy IDs: their format, checking, typing in, and making new ones. Pure, apart from Random.
+	Source IDs and stream IDs: their format, checking, typing in, and making new ones. Pure, apart from Random.
 
 	A source ID is a readable name and a code, joined by a hyphen: `Footsteps-KAFMR`.
 	- The name: letters and digits, starting with a letter, up to 20 characters. Chosen when the ID is made.
 	- The code: 5 letters from ALPHABET, which leaves out letters easy to mistake for another (I J L, O Q, U V).
-	A copy ID tells the copies of one source apart: 3 letters from the same alphabet, shown as `Footsteps-KAFMR · TKM`.
+	A stream ID tells the streams of one source apart: 3 letters from the same alphabet, shown as `Footsteps-KAFMR · TKM`.
 
-	New codes never contain a blocklisted word, nor does a code followed by its copy ID. Checking the format of an
+	New codes never contain a blocklisted word, nor does a code followed by its stream ID. Checking the format of an
 	existing ID (isValid) leaves the blocklist out, so adding a word never breaks IDs already in use.
 
 	See docs/design/source-ids.md.
@@ -19,7 +19,7 @@ local blocklist = require(script.Parent.blocklist)
 local ALPHABET = "ABCDEFGHKMNPRSTWXYZ"
 local LEFT_OUT = "IJLOQUV"
 local CODE_LENGTH = 5
-local COPY_LENGTH = 3
+local STREAM_LENGTH = 3
 local NAME_MAX = 20
 local MAX_DRAWS = 1000
 
@@ -35,7 +35,7 @@ local ids = {}
 
 ids.ALPHABET = ALPHABET
 ids.CODE_LENGTH = CODE_LENGTH
-ids.COPY_LENGTH = COPY_LENGTH
+ids.STREAM_LENGTH = STREAM_LENGTH
 ids.NAME_MAX = NAME_MAX
 
 -- Whether `text` is made only of code letters (any length, at least one)
@@ -82,9 +82,9 @@ function ids.isValid(id: any): boolean
 	return ids.parse(id) ~= nil
 end
 
--- Whether `copyId` is a well-formed copy ID
-function ids.isValidCopy(copyId: any): boolean
-	return typeof(copyId) == "string" and #copyId == COPY_LENGTH and ids.isCodeLetters(copyId)
+-- Whether `streamId` is a well-formed stream ID
+function ids.isValidStream(streamId: any): boolean
+	return typeof(streamId) == "string" and #streamId == STREAM_LENGTH and ids.isCodeLetters(streamId)
 end
 
 -- Why `code` isn't a good code, for someone typing one in, or nil when it is
@@ -170,23 +170,23 @@ function ids.newId(name: string, random: Random?, taken: { [string]: boolean }?)
 end
 
 --[[
-	Makes a new copy ID for a copy of the source with `code`. Never returns one in `taken`, and neither the copy ID nor
+	Makes a new stream ID for a stream of the source with `code`. Never returns one in `taken`, and neither the stream ID nor
 	the code followed by it contains a blocklisted word.
 ]]
-function ids.newCopyId(code: string, random: Random?, taken: { [string]: boolean }?): string
+function ids.newStreamId(code: string, random: Random?, taken: { [string]: boolean }?): string
 	local rng = random or Random.new()
 	for _ = 1, MAX_DRAWS do
-		local copyId = draw(rng, COPY_LENGTH)
-		if ids.isClean(code .. copyId) and not (taken and taken[copyId]) then
-			return copyId
+		local streamId = draw(rng, STREAM_LENGTH)
+		if ids.isClean(code .. streamId) and not (taken and taken[streamId]) then
+			return streamId
 		end
 	end
-	error("ids.newCopyId: couldn't find a free copy ID")
+	error("ids.newStreamId: couldn't find a free stream ID")
 end
 
--- How the desk shows an ID: `Footsteps-KAFMR`, or with a copy ID, `Footsteps-KAFMR · TKM`
-function ids.format(id: string, copyId: string?): string
-	return if copyId then id .. " · " .. copyId else id
+-- How the desk shows an ID: `Footsteps-KAFMR`, or with a stream ID, `Footsteps-KAFMR · TKM`
+function ids.format(id: string, streamId: string?): string
+	return if streamId then id .. " · " .. streamId else id
 end
 
 return table.freeze(ids)

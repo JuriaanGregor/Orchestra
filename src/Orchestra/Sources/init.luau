@@ -1,6 +1,6 @@
 --!strict
 --[[
-	Source IDs on the game's own sounds, and the live copies that carry them. See docs/design/source-ids.md.
+	Source IDs on the game's own sounds, and the live streams that carry them. See docs/design/source-ids.md.
 
 	Instance requires only, and BindableEvents for signals: Jest 3.10 doesn't support require-by-string, and
 	Sources.spec loads this module.
@@ -15,7 +15,7 @@ local SoundService = game:GetService("SoundService")
 local ids = require(script.ids)
 
 local ATTRIBUTE = "OrchestraId"
-local COPY_ATTRIBUTE = "OrchestraCopyId"
+local STREAM_ATTRIBUTE = "OrchestraStreamId"
 local TAG = "OrchestraSource"
 
 -- What can carry an ID: the streams that start a sound, and emitters (whose ID applies to the streams reaching them)
@@ -26,7 +26,7 @@ local TAGGABLE = {
 	AudioEmitter = true,
 }
 
--- Where a tagged instance counts as a live copy. Templates kept elsewhere (ReplicatedStorage, ServerStorage) don't
+-- Where a tagged instance counts as a live stream. Templates kept elsewhere (ReplicatedStorage, ServerStorage) don't
 local LIVE_ROOTS: { Instance } = { workspace, SoundService, Players }
 
 --[=[
@@ -42,8 +42,8 @@ local LIVE_ROOTS: { Instance } = { workspace, SoundService, Players }
 	`OrchestraSource`. Make IDs once while building the game, with [Sources:NewId], and keep them in the place or in your
 	code: an ID made fresh each time the game runs can't be found again.
 
-	Every instance with the same ID is a **copy** of that source, and all copies share one mix. Each copy also has a
-	3-letter copy ID (attribute `OrchestraCopyId`) to tell it apart, shown as `Footsteps-KAFMR · TKM`. A copy counts
+	Every instance with the same ID is a **stream** of that source, and all streams share one mix. Each stream also has a
+	3-letter stream ID (attribute `OrchestraStreamId`) to tell it apart, shown as `Footsteps-KAFMR · TKM`. A stream counts
 	while it's under Workspace, SoundService or Players.
 
 	```lua
@@ -56,53 +56,53 @@ local LIVE_ROOTS: { Instance } = { workspace, SoundService, Players }
 ]=]
 
 --[=[
-	@prop CopyAdded RBXScriptSignal
+	@prop StreamAdded RBXScriptSignal
 	@within Sources
 	@readonly
 
-	Fires with `(id, instance, copyId)` when a copy of a source appears: placed in the world, streamed in, cloned, or
+	Fires with `(id, instance, streamId)` when a stream of a source appears: placed in the world, streamed in, cloned, or
 	tagged. Needs [Sources:Watch].
 ]=]
 
 --[=[
-	@prop CopyRemoved RBXScriptSignal
+	@prop StreamRemoved RBXScriptSignal
 	@within Sources
 	@readonly
 
-	Fires with `(id, instance, copyId)` when a copy goes: streamed out, destroyed, moved out of the world, or untagged.
+	Fires with `(id, instance, streamId)` when a stream goes: streamed out, destroyed, moved out of the world, or untagged.
 	Needs [Sources:Watch].
 ]=]
 
 local Sources = {}
 Sources.__index = Sources
 
--- The attribute, copy attribute and tag a source carries, and the ID helpers, for the plugin
+-- The attribute, stream attribute and tag a source carries, and the ID helpers, for the plugin
 Sources.ATTRIBUTE = ATTRIBUTE
-Sources.COPY_ATTRIBUTE = COPY_ATTRIBUTE
+Sources.STREAM_ATTRIBUTE = STREAM_ATTRIBUTE
 Sources.TAG = TAG
 Sources.Ids = ids
 
-type Copy = { Id: string, CopyId: string }
+type Stream = { Id: string, StreamId: string }
 
 function Sources.new(random: Random?)
 	local self = setmetatable({}, Sources)
 	self._random = random or Random.new()
 	self._watching = false
 	self._connections = {} :: { RBXScriptConnection }
-	-- Per tracked instance: its connections, and the copy it is while live
+	-- Per tracked instance: its connections, and the stream it is while live
 	self._tracked = {} :: { [Instance]: { RBXScriptConnection } }
-	self._live = {} :: { [Instance]: Copy }
-	-- Live copies per source ID, in the order they appeared
-	self._copies = {} :: { [string]: { Instance } }
-	-- Copy IDs seen this session per source ID, so a copy that's streamed out keeps its copy ID for when it comes back
-	self._seenCopies = {} :: { [string]: { [string]: boolean } }
+	self._live = {} :: { [Instance]: Stream }
+	-- Live streams per source ID, in the order they appeared
+	self._streams = {} :: { [string]: { Instance } }
+	-- Stream IDs seen this session per source ID, so a stream that's streamed out keeps its stream ID for when it comes back
+	self._seenStreams = {} :: { [string]: { [string]: boolean } }
 
 	local added = Instance.new("BindableEvent")
 	local removed = Instance.new("BindableEvent")
 	self._addedEvent = added
 	self._removedEvent = removed
-	self.CopyAdded = added.Event
-	self.CopyRemoved = removed.Event
+	self.StreamAdded = added.Event
+	self.StreamRemoved = removed.Event
 
 	return self
 end
@@ -132,9 +132,9 @@ end
 
 	@param instance Instance -- An AudioPlayer, AudioTextToSpeech, AudioDeviceInput or AudioEmitter
 	@param id string -- A source ID, like `Footsteps-KAFMR`
-	@param copyId string? -- This copy's own copy ID, for a copy saved in the place; left out, one is given when it appears
+	@param streamId string? -- This stream's own stream ID, for a stream saved in the place; left out, one is given when it appears
 ]=]
-function Sources:Tag(instance: Instance, id: string, copyId: string?)
+function Sources:Tag(instance: Instance, id: string, streamId: string?)
 	assertTaggable(instance, "Tag")
 	if not ids.isValid(id) then
 		error(
@@ -145,23 +145,23 @@ function Sources:Tag(instance: Instance, id: string, copyId: string?)
 			2
 		)
 	end
-	if copyId ~= nil and not ids.isValidCopy(copyId) then
-		error(string.format("Sources:Tag - %q isn't a copy ID (3 code letters, like TKM)", tostring(copyId)), 2)
+	if streamId ~= nil and not ids.isValidStream(streamId) then
+		error(string.format("Sources:Tag - %q isn't a stream ID (3 code letters, like TKM)", tostring(streamId)), 2)
 	end
 	instance:SetAttribute(ATTRIBUTE, id)
-	if copyId then
-		instance:SetAttribute(COPY_ATTRIBUTE, copyId)
+	if streamId then
+		instance:SetAttribute(STREAM_ATTRIBUTE, streamId)
 	end
 	CollectionService:AddTag(instance, TAG)
 end
 
 --[=[
-	Takes the source ID off `instance`: the attribute, the copy ID and the tag.
+	Takes the source ID off `instance`: the attribute, the stream ID and the tag.
 ]=]
 function Sources:Untag(instance: Instance)
 	CollectionService:RemoveTag(instance, TAG)
 	instance:SetAttribute(ATTRIBUTE, nil)
-	instance:SetAttribute(COPY_ATTRIBUTE, nil)
+	instance:SetAttribute(STREAM_ATTRIBUTE, nil)
 end
 
 --[=[
@@ -175,18 +175,18 @@ function Sources:GetId(instance: Instance): string?
 end
 
 --[=[
-	The copy ID of `instance`: while watching, the one it has as a live copy; otherwise its attribute. Nil when it has
+	The stream ID of `instance`: while watching, the one it has as a live stream; otherwise its attribute. Nil when it has
 	none.
 
 	@return string?
 ]=]
-function Sources:GetCopyId(instance: Instance): string?
-	local copy = self._live[instance]
-	if copy then
-		return copy.CopyId
+function Sources:GetStreamId(instance: Instance): string?
+	local stream = self._live[instance]
+	if stream then
+		return stream.StreamId
 	end
-	local copyId = instance:GetAttribute(COPY_ATTRIBUTE)
-	return if ids.isValidCopy(copyId) then copyId :: string else nil
+	local streamId = instance:GetAttribute(STREAM_ATTRIBUTE)
+	return if ids.isValidStream(streamId) then streamId :: string else nil
 end
 
 --[=[
@@ -210,24 +210,24 @@ function Sources:NewId(name: string): string
 end
 
 --[=[
-	The live copies of the source `id`, in the order they appeared. Starts watching if it hasn't yet.
+	The live streams of the source `id`, in the order they appeared. Starts watching if it hasn't yet.
 
 	@return { Instance }
 ]=]
 function Sources:GetInstances(id: string): { Instance }
 	self:Watch()
-	return table.clone(self._copies[id] or {})
+	return table.clone(self._streams[id] or {})
 end
 
 --[=[
-	The source IDs that have live copies. Starts watching if it hasn't yet.
+	The source IDs that have live streams. Starts watching if it hasn't yet.
 
 	@return { string }
 ]=]
 function Sources:GetIds(): { string }
 	self:Watch()
 	local list = {}
-	for id in self._copies do
+	for id in self._streams do
 		table.insert(list, id)
 	end
 	table.sort(list)
@@ -243,7 +243,7 @@ local function isLive(instance: Instance): boolean
 	return false
 end
 
--- The copy `instance` should be right now, or nil when it isn't one
+-- The stream `instance` should be right now, or nil when it isn't one
 function Sources:_wanted(instance: Instance): string?
 	if not TAGGABLE[instance.ClassName] or not CollectionService:HasTag(instance, TAG) or not isLive(instance) then
 		return nil
@@ -252,55 +252,55 @@ function Sources:_wanted(instance: Instance): string?
 end
 
 function Sources:_remove(instance: Instance)
-	local copy = self._live[instance]
-	if not copy then
+	local stream = self._live[instance]
+	if not stream then
 		return
 	end
 	self._live[instance] = nil
-	local list = self._copies[copy.Id]
+	local list = self._streams[stream.Id]
 	if list then
 		local index = table.find(list, instance)
 		if index then
 			table.remove(list, index)
 		end
 		if #list == 0 then
-			self._copies[copy.Id] = nil
+			self._streams[stream.Id] = nil
 		end
 	end
-	self._removedEvent:Fire(copy.Id, instance, copy.CopyId)
+	self._removedEvent:Fire(stream.Id, instance, stream.StreamId)
 end
 
 function Sources:_add(instance: Instance, id: string)
-	local list = self._copies[id] or {}
-	self._copies[id] = list
-	local seen = self._seenCopies[id] or {}
-	self._seenCopies[id] = seen
+	local list = self._streams[id] or {}
+	self._streams[id] = list
+	local seen = self._seenStreams[id] or {}
+	self._seenStreams[id] = seen
 
-	-- Keep the copy's own copy ID unless another live copy has it (a clone carries its template's)
+	-- Keep the stream's own stream ID unless another live stream has it (a clone carries its template's)
 	local inUse: { [string]: boolean } = {}
 	for _, other in list do
-		inUse[self._live[other].CopyId] = true
+		inUse[self._live[other].StreamId] = true
 	end
-	local attribute = instance:GetAttribute(COPY_ATTRIBUTE)
-	local copyId: string = if ids.isValidCopy(attribute) then attribute :: string else ""
-	if copyId == "" or inUse[copyId] then
+	local attribute = instance:GetAttribute(STREAM_ATTRIBUTE)
+	local streamId: string = if ids.isValidStream(attribute) then attribute :: string else ""
+	if streamId == "" or inUse[streamId] then
 		local _, code = ids.parse(id)
-		-- Fresh ones also avoid copy IDs seen this session: their copies may stream back in
+		-- Fresh ones also avoid stream IDs seen this session: their streams may stream back in
 		local taken: { [string]: boolean } = table.clone(seen)
 		for used in inUse do
 			taken[used] = true
 		end
-		copyId = ids.newCopyId(code :: string, self._random, taken)
-		instance:SetAttribute(COPY_ATTRIBUTE, copyId)
+		streamId = ids.newStreamId(code :: string, self._random, taken)
+		instance:SetAttribute(STREAM_ATTRIBUTE, streamId)
 	end
 
-	seen[copyId] = true
+	seen[streamId] = true
 	table.insert(list, instance)
-	self._live[instance] = { Id = id, CopyId = copyId }
-	self._addedEvent:Fire(id, instance, copyId)
+	self._live[instance] = { Id = id, StreamId = streamId }
+	self._addedEvent:Fire(id, instance, streamId)
 end
 
--- Brings `instance` in line with what it should be: a copy of its source, of another one, or none
+-- Brings `instance` in line with what it should be: a stream of its source, of another one, or none
 function Sources:_refresh(instance: Instance)
 	local wanted = self:_wanted(instance)
 	local current = self._live[instance]
@@ -343,7 +343,7 @@ end
 
 --[=[
 	Starts following the tagged instances in the game: [Sources:GetInstances], [Sources:GetIds] and the
-	`CopyAdded` / `CopyRemoved` signals work from here on. [Orchestra:Start] calls it; calling it again does nothing.
+	`StreamAdded` / `StreamRemoved` signals work from here on. [Orchestra:Start] calls it; calling it again does nothing.
 ]=]
 function Sources:Watch()
 	if self._watching then
@@ -373,7 +373,7 @@ function Sources:Watch()
 end
 
 --[=[
-	Stops watching and lets go of every copy, without firing `CopyRemoved`.
+	Stops watching and lets go of every stream, without firing `StreamRemoved`.
 ]=]
 function Sources:Destroy()
 	for _, connection in self._connections do
@@ -387,7 +387,7 @@ function Sources:Destroy()
 	table.clear(self._connections)
 	table.clear(self._tracked)
 	table.clear(self._live)
-	table.clear(self._copies)
+	table.clear(self._streams)
 	self._watching = false
 	self._addedEvent:Destroy()
 	self._removedEvent:Destroy()

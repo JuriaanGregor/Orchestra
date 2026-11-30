@@ -15,6 +15,7 @@ local Types = require("../../Types")
 local applyInstanceProps = require("../../Instances/applyInstanceProps")
 local bindLifetime = require("../../Instances/bindLifetime")
 local Routing = require("../Routing")
+local Playlists = require("../../Playlists")
 
 -- Functions
 local tResolveAssetId = t.union(t.string, t.number, t.instanceIsA("Sound"))
@@ -127,6 +128,12 @@ AudioPlayer.__index = AudioPlayer
 
 	The asset can be passed in `props` as `Asset`, `AssetId`, `SoundId`, `Sound` or `Content`: an `rbxassetid://` string, an asset id number, or a `Sound` to copy the id from.
 
+	For variance, give it a playlist instead with [AudioPlayer:SetContent]: several assets, each play picking the next
+	one (see [Playlists]).
+
+	Transport: [AudioPlayer:Start] plays from the start, [AudioPlayer:Play] carries on from where it is,
+	[AudioPlayer:Pause] stops and keeps the position, [AudioPlayer:Stop] stops and rewinds (and moves a playlist on).
+
 	Create one with `Orchestra.Stream.new(Enums.Stream.Player, parent, props)`.
 ]=]
 
@@ -172,6 +179,9 @@ AudioPlayer.__index = AudioPlayer
 
 local tAudioPlayer = t.tuple(t.Instance, t.optional(t.map(t.string, t.any)))
 
+-- The loop region a new AudioPlayer has: the whole asset
+local DEFAULT_LOOP_REGION = Instance.new("AudioPlayer").LoopRegion
+
 --[=[
 	Creates a new AudioPlayer under `parent`. Usually created through `Orchestra.Stream.new`.
 
@@ -213,8 +223,14 @@ function AudioPlayer.new(parent: Instance, props: { [string]: any }?): Types.AUP
 	return setmetatable(self :: any, AudioPlayer) :: Types.AUPlayback
 end
 
+-- Where playback starts: the loop region's start while looping, else the playback region's
+local function startOf(player: AudioPlayer): number
+	local region = if player.Looping then player.LoopRegion else player.PlaybackRegion
+	return math.max(region.Min, 0)
+end
+
 --[=[
-	Plays the audio.
+	Plays the audio from where it is: after [AudioPlayer:Pause], it carries on.
 
 	@return number -- The length of the loaded asset in seconds (`TimeLength`)
 ]=]
@@ -225,18 +241,99 @@ function AudioPlayer:Play()
 end
 
 --[=[
-	Pauses the audio, keeping its position.
+	Plays the audio from the start (the loop region's start while looping).
+
+	@return number -- The length of the loaded asset in seconds (`TimeLength`)
 ]=]
-function AudioPlayer:Pause()
-	self.Instance:Pause()
+function AudioPlayer:Start()
+	self.Instance.TimePosition = startOf(self.Instance)
+	self.Instance:Play()
+
+	return self.Instance.TimeLength
 end
 
 --[=[
-	Stops the audio and rewinds it to the start.
+	Pauses the audio, keeping its position: [AudioPlayer:Play] carries on from there.
+]=]
+function AudioPlayer:Pause()
+	-- An AudioPlayer's Stop keeps its position
+	self.Instance:Stop()
+end
+
+--[=[
+	Stops the audio and rewinds it to the start. With a playlist, the next play is the next asset.
 ]=]
 function AudioPlayer:Stop()
 	self.Instance:Stop()
-	self.Instance.TimePosition = 0
+	self.Instance.TimePosition = startOf(self.Instance)
+	Playlists.shared:Next(self.Instance)
+end
+
+--[=[
+	Sets what it plays: one asset, or a playlist of several for variance (see [Playlists]). Assets are asset ids
+	(`1234`, `"1234"` or `"rbxassetid://1234"`).
+
+	```lua
+	player:SetContent(1234)
+	player:SetContent({ 1234, 5678, 9012 }, "Shuffle")
+	```
+
+	@param content string | number | { string | number }
+	@param mode ("Random" | "Shuffle" | "Sequential")? -- How a playlist picks its next asset. Default Random
+]=]
+function AudioPlayer:SetContent(content: string | number | { string | number }, mode: Playlists.Mode?)
+	if typeof(content) == "table" then
+		Playlists.shared:Set(self.Instance, content, mode)
+		return
+	end
+	Playlists.shared:Clear(self.Instance)
+	self.Instance.Asset = ResolveAssetId(content) :: string
+end
+
+--[=[
+	What it plays: its assets (one, without a playlist), the playlist's mode, and the asset it has now.
+
+	@return { Assets: { string }, Mode: ("Random" | "Shuffle" | "Sequential")?, Current: string }
+]=]
+function AudioPlayer:GetContent(): { Assets: { string }, Mode: Playlists.Mode?, Current: string }
+	local current = Playlists.shared:Get(self.Instance)
+	if current then
+		return { Assets = current.Assets, Mode = current.Mode, Current = current.Current }
+	end
+	local asset = self.Instance.Asset
+	return { Assets = if asset ~= "" then { asset } else {}, Mode = nil, Current = asset }
+end
+
+--[=[
+	Loops the audio, or not. While looping, it plays the loop region over and over (see [AudioPlayer:SetLoopRegion]);
+	a playlist stays on its asset until it stops.
+
+	@param looping boolean
+]=]
+function AudioPlayer:SetLooping(looping: boolean)
+	assert(t.boolean(looping))
+	self.Instance.Looping = looping
+end
+
+--[=[
+	Sets the part that loops, in seconds from the start of the asset.
+
+	@param from number
+	@param to number -- After `from`
+]=]
+function AudioPlayer:SetLoopRegion(from: number, to: number)
+	assert(t.tuple(t.numberMin(0), t.number)(from, to))
+	if to <= from then
+		error("AudioPlayer:SetLoopRegion - the end must come after the start", 2)
+	end
+	self.Instance.LoopRegion = NumberRange.new(from, to)
+end
+
+--[=[
+	Loops the whole asset again.
+]=]
+function AudioPlayer:ClearLoopRegion()
+	self.Instance.LoopRegion = DEFAULT_LOOP_REGION
 end
 
 --[=[

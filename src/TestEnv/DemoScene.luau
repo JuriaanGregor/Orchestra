@@ -8,10 +8,10 @@
 	Silent placeholder sources on SFX (3D), UI (2D) and Dialogue (text to speech) give the Orchestra Desk's Inputs view
 	something to list on more than one bus.
 
-	Source IDs (see Orchestra.Sources), for trying the desk's source strips, Copies list and Locate:
+	Source IDs (see Orchestra.Sources), for trying the desk's source strips, Streams list and Locate:
 	- Theme-KTRMN: the music stream above. It plays, so its meters and "as heard" levels are real
 	- Footsteps-KAFMR: the Footsteps placeholder
-	- Torch-BDFHW: four silent torches around the origin, all copies of one source
+	- Torch-BDFHW: four silent torches around the origin, all streams of one source
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -118,7 +118,7 @@ local function DemoScene(engine: any)
 	-- The music is one source: one stream, heard through two emitters
 	engine.Sources:Tag(audioLayer.Stream.Instance, "Theme-KTRMN")
 
-	-- Four silent torches, copies of one source: one strip on the desk, four places in the world
+	-- Four silent torches, streams of one source: one strip on the desk, four places in the world
 	for index, offset in
 		{ Vector3.new(16, 0, 16), Vector3.new(-16, 0, 16), Vector3.new(-16, 0, -16), Vector3.new(16, 0, -16) }
 	do

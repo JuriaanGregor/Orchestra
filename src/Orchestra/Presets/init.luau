@@ -342,7 +342,7 @@ Presets.__index = Presets
 
 	**Sources** set the mix of the game's own sounds, by source ID (see [Sources]): `Sources = { ["Footsteps-KAFMR"] =
 	{ Name = "Footsteps", Volume = 0.8, Inserts = { ... } } }`. They layer like buses, and `Name` is what the desk
-	shows. Every copy of a source shares its mix. A source no layer mentions keeps the sound as the game made it.
+	shows. Every stream of a source shares its mix. A source no layer mentions keeps the sound as the game made it.
 
 	**Transitions** can be set on a preset (`Transition`), on one of its buses or Main (`Buses.Music.Transition`),
 	and as a default in [Orchestra:Start]. For each bus the most specific wins: the bus's own, then the layer's, then
@@ -1258,7 +1258,7 @@ function Presets:_apply(instant: boolean, override: TransitionOverride?)
 	send(engine.Master, resolved.Main.Volume, mainTweenInfo)
 	sendInserts("Main", engine.MainInserts, resolved.Main.Inserts, mainTweenInfo)
 
-	-- Sources: every live copy of a source the mix sets plays its mix, through its own channel
+	-- Sources: every live stream of a source the mix sets plays its mix, through its own channel
 	for id, gain in resolved.Sources do
 		local tweenInfo = tweenInfoFor(id, gain)
 		for _, channel in engine.Channels:_adoptSource(id) do
